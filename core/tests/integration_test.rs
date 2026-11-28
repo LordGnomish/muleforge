@@ -2232,6 +2232,110 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
     assert!(!diagram.contains("{host}"), "{diagram}");
 }
 
+/// An `http:listener` without `allowedMethods`, the common case: Mule
+/// accepts every method on it. A `platform-http` endpoint without
+/// `httpMethodRestrict` does so too, so the option is one the endpoint works
+/// without and not a value the rule needs: the listener is the endpoint
+/// without the option, reported as done, and not a source that is "not
+/// migrated" for lack of a value. No method is made up for it either, not in
+/// the route and not in the Kong route in front of it.
+///
+/// A listener with `allowedMethods` is the endpoint with the option, as
+/// before.
+#[tokio::test]
+async fn http_listener_without_allowed_methods_is_an_endpoint_for_every_method() {
+    let xml = r##"<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns="http://www.mulesoft.org/schema/mule/core">
+
+    <http:listener-config name="HTTP_config">
+        <http:listener-connection host="0.0.0.0" port="8081" />
+    </http:listener-config>
+
+    <flow name="ordersFlow">
+        <http:listener config-ref="HTTP_config" path="/orders" />
+        <set-payload value="orders" />
+    </flow>
+    <flow name="healthFlow">
+        <http:listener config-ref="HTTP_config" path="/health" allowedMethods="GET" />
+        <set-payload value="up" />
+    </flow>
+</mule>"##;
+    let (out, camel_ir, decisions) = migrate_with_shipped_rules(xml).await;
+    let route = |class: &str| {
+        std::fs::read_to_string(
+            out.path()
+                .join(format!("src/main/java/generated/routes/{class}.java")),
+        )
+        .unwrap()
+    };
+
+    // Nothing in front of from(...), and no option behind the path.
+    let orders = route("OrdersFlowRoute");
+    let expected = r#"
+    public void configure() throws Exception {
+        from("platform-http:/orders")
+            .routeId("ordersFlow")
+            .setBody(constant("orders"))
+            ;
+    }
+"#;
+    assert!(
+        orders.contains(expected),
+        "expected:{expected}\nin:\n{orders}"
+    );
+    assert!(
+        !orders.contains("httpMethodRestrict") && !orders.contains("TODO"),
+        "{orders}"
+    );
+
+    let health = route("HealthFlowRoute");
+    let expected = r#"
+    public void configure() throws Exception {
+        from("platform-http:/health?httpMethodRestrict=GET")
+            .routeId("healthFlow")
+            .setBody(constant("up"))
+            ;
+    }
+"#;
+    assert!(
+        health.contains(expected),
+        "expected:{expected}\nin:\n{health}"
+    );
+
+    // Both are reported as done, by the rule.
+    let listeners = decisions_about(&decisions, "http:listener");
+    assert_eq!(listeners.len(), 2, "{decisions:?}");
+    for decision in listeners {
+        assert_eq!(
+            decision.status,
+            report::DecisionStatus::Done,
+            "{}",
+            decision.rationale
+        );
+        assert_eq!(decision.rule_id.as_deref(), Some("http-listener"));
+    }
+
+    // The Kong route of a listener for every method names no method (Kong
+    // then matches all of them); the other one names its own.
+    emitter::emit_kong_config(&camel_ir, out.path()).unwrap();
+    let kong = std::fs::read_to_string(out.path().join("kong/kong.yaml")).unwrap();
+    assert!(
+        kong.contains(
+            "      - name: ordersFlow-route\n        paths:\n          - /orders\n        \
+             strip_path: false\n"
+        ),
+        "{kong}"
+    );
+    assert!(
+        kong.contains(
+            "      - name: healthFlow-route\n        paths:\n          - /health\n        \
+             methods:\n          - GET\n        strip_path: false\n"
+        ),
+        "{kong}"
+    );
+}
+
 /// A Mule application with the element of `rule` twice, without any
 /// attribute unless `attributes` gives it some: as the source of one flow
 /// and as a processor behind an HTTP listener in another.

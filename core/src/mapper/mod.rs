@@ -2406,6 +2406,23 @@ mappings:
         assert_eq!(decisions[0].rule_id.as_deref(), Some("http-listener"));
     }
 
+    /// `allowedMethods` is not a value the endpoint needs: Mule accepts
+    /// every method on a listener without it, and so does `platform-http`
+    /// without `httpMethodRestrict`. The option drops out, and no method is
+    /// made up for it (the built-in mapping behind the rule would take
+    /// `GET`).
+    #[test]
+    fn http_listener_without_allowed_methods_is_the_endpoint_without_the_option() {
+        let rules = shipped_rules();
+        let listener = elem("http", "listener", &[("path", "/orders")]);
+        let mut decisions = Vec::new();
+        assert_eq!(source_uri(&listener, &rules), "platform-http:/orders");
+        map_source(&listener, &rules, &mut decisions, &mut Vec::new());
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].status, DecisionStatus::Done);
+        assert_eq!(decisions[0].rule_id.as_deref(), Some("http-listener"));
+    }
+
     async fn map_flows_with_shipped_rules(flows: Vec<MuleFlow>) -> CamelProject {
         let project = MuleProject {
             name: "orders".into(),
