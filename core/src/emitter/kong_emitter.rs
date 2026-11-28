@@ -29,18 +29,23 @@ pub fn emit(ir: &CamelProject, output_dir: &Path) -> Result<()> {
                     .split('?')
                     .next()
                     .unwrap_or("/");
+                // An endpoint without httpMethodRestrict accepts every
+                // method. Its route has no `methods` then: Kong matches
+                // every method on such a route, and naming one here would
+                // turn the others away in front of the application.
                 let methods = uri
                     .split("httpMethodRestrict=")
                     .nth(1)
-                    .map(|m| m.split('&').next().unwrap_or("GET"))
-                    .unwrap_or("GET");
+                    .and_then(|m| m.split('&').next());
 
                 yaml.push_str(&format!("      - name: {}-route\n", route.id));
                 yaml.push_str("        paths:\n");
                 yaml.push_str(&format!("          - {}\n", path));
-                yaml.push_str("        methods:\n");
-                for m in methods.split(',') {
-                    yaml.push_str(&format!("          - {}\n", m.trim()));
+                if let Some(methods) = methods {
+                    yaml.push_str("        methods:\n");
+                    for m in methods.split(',') {
+                        yaml.push_str(&format!("          - {}\n", m.trim()));
+                    }
                 }
                 yaml.push_str("        strip_path: false\n");
             }
