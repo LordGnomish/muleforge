@@ -2006,14 +2006,17 @@ async fn processor_with_an_unfilled_placeholder_fails_loudly_and_is_flagged() {
     );
 }
 
-/// A source whose rule names a value the element does not have: an
-/// `http:listener` without `allowedMethods`, an `sftp:listener` (host and
+/// A source whose rule names a value the element does not have: a
+/// `file:listener` without `recursive`, an `sftp:listener` (host and
 /// port are on the connection of its config), a `scheduler` (its frequency
 /// is in `<scheduling-strategy>`). The placeholder used to stay in the URI
 /// (`from("platform-http:/orders?httpMethodRestrict={allowedMethods}")`,
 /// `from("sftp:{host}:{port}/inbox")`), reported as done: the generated
 /// smoke test did not compile (`.when().{allowedmethods}("/orders")`) and
-/// the application did not start.
+/// the application did not start. (An `http:listener` without
+/// `allowedMethods` is no longer one of them: the option is not in the URI
+/// template of its rule any more, see
+/// `http_listener_without_allowed_methods_is_an_endpoint_for_every_method`.)
 ///
 /// A route cannot fail at its source. The source is not migrated: the route
 /// consumes from a `direct:` endpoint of its own that nothing sends to, with
@@ -2023,6 +2026,7 @@ async fn processor_with_an_unfilled_placeholder_fails_loudly_and_is_flagged() {
 async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
     let xml = r##"<?xml version="1.0" encoding="UTF-8"?>
 <mule xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:file="http://www.mulesoft.org/schema/mule/file"
       xmlns:sftp="http://www.mulesoft.org/schema/mule/sftp"
       xmlns="http://www.mulesoft.org/schema/mule/core">
 
@@ -2034,11 +2038,11 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
     </sftp:config>
 
     <flow name="ordersFlow">
-        <http:listener config-ref="HTTP_config" path="/orders" />
+        <file:listener directory="orders" />
         <set-payload value="orders" />
     </flow>
     <flow name="pricesFlow">
-        <http:listener config-ref="HTTP_config" path="/prices" />
+        <file:listener directory="prices" />
         <set-payload value="prices" />
     </flow>
     <flow name="inboxFlow">
@@ -2070,10 +2074,10 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
     let orders = route("OrdersFlowRoute");
     let expected = r#"
     public void configure() throws Exception {
-        // TODO: review the source of this flow, it is not migrated (Mule: http:listener)
-        // - rule http-listener names the endpoint platform-http:/orders?httpMethodRestrict=<allowedMethods> for it, and the element has no attribute allowedMethods: nothing is put in the place of a missing value (Mule may read it from a child element or from the connection of the config, which a rule does not read, or have a default for it)
-        // - the route consumes from direct:http-listener-ordersFlow instead, which nothing sends to: its steps do not run until from(...) is replaced with the endpoint of the source
-        from("direct:http-listener-ordersFlow")
+        // TODO: review the source of this flow, it is not migrated (Mule: file:listener)
+        // - rule file-listener names the endpoint file:orders?recursive=<recursive> for it, and the element has no attribute recursive: nothing is put in the place of a missing value (Mule may read it from a child element or from the connection of the config, which a rule does not read, or have a default for it)
+        // - the route consumes from direct:file-listener-ordersFlow instead, which nothing sends to: its steps do not run until from(...) is replaced with the endpoint of the source
+        from("direct:file-listener-ordersFlow")
             .routeId("ordersFlow")
             .setBody(constant("orders"))
             ;
@@ -2089,9 +2093,9 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
     for (class, from, element, missing) in [
         (
             "PricesFlowRoute",
-            "direct:http-listener-pricesFlow",
-            "http:listener",
-            "the element has no attribute allowedMethods:",
+            "direct:file-listener-pricesFlow",
+            "file:listener",
+            "the element has no attribute recursive:",
         ),
         (
             "InboxFlowRoute",
@@ -2139,6 +2143,7 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
         for placeholder in [
             "{allowedMethods}",
             "{allowedmethods}",
+            "{recursive}",
             "{host}",
             "{port}",
             "{frequency}",
@@ -2168,10 +2173,13 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
         "{pom}"
     );
 
-    for (element, rule, count) in [
-        ("http:listener", "http-listener", 3),
-        ("sftp:listener", "sftp-listener", 1),
-        ("scheduler", "scheduler-fixed", 1),
+    // (element, rule, decisions about it, of which flagged)
+    for (element, rule, count, not_migrated) in [
+        ("file:listener", "file-listener", 2, 2),
+        ("sftp:listener", "sftp-listener", 1, 1),
+        ("scheduler", "scheduler-fixed", 1, 1),
+        // The listener of healthFlow has every value.
+        ("http:listener", "http-listener", 1, 0),
     ] {
         let found = decisions_about(&decisions, element);
         assert_eq!(found.len(), count, "{element}: {decisions:?}");
@@ -2182,12 +2190,7 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
             .iter()
             .filter(|d| d.status == report::DecisionStatus::ManualReview)
             .collect();
-        // Every one of them but the listener of healthFlow.
-        assert_eq!(
-            flagged.len(),
-            if element == "http:listener" { 2 } else { 1 },
-            "{element}: {found:?}"
-        );
+        assert_eq!(flagged.len(), not_migrated, "{element}: {found:?}");
         for decision in flagged {
             assert!(
                 decision
@@ -2230,6 +2233,110 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
         "{diagram}"
     );
     assert!(!diagram.contains("{host}"), "{diagram}");
+}
+
+/// An `http:listener` without `allowedMethods`, the common case: Mule
+/// accepts every method on it. A `platform-http` endpoint without
+/// `httpMethodRestrict` does so too, so the option is one the endpoint works
+/// without and not a value the rule needs: the listener is the endpoint
+/// without the option, reported as done, and not a source that is "not
+/// migrated" for lack of a value. No method is made up for it either, not in
+/// the route and not in the Kong route in front of it.
+///
+/// A listener with `allowedMethods` is the endpoint with the option, as
+/// before.
+#[tokio::test]
+async fn http_listener_without_allowed_methods_is_an_endpoint_for_every_method() {
+    let xml = r##"<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns="http://www.mulesoft.org/schema/mule/core">
+
+    <http:listener-config name="HTTP_config">
+        <http:listener-connection host="0.0.0.0" port="8081" />
+    </http:listener-config>
+
+    <flow name="ordersFlow">
+        <http:listener config-ref="HTTP_config" path="/orders" />
+        <set-payload value="orders" />
+    </flow>
+    <flow name="healthFlow">
+        <http:listener config-ref="HTTP_config" path="/health" allowedMethods="GET" />
+        <set-payload value="up" />
+    </flow>
+</mule>"##;
+    let (out, camel_ir, decisions) = migrate_with_shipped_rules(xml).await;
+    let route = |class: &str| {
+        std::fs::read_to_string(
+            out.path()
+                .join(format!("src/main/java/generated/routes/{class}.java")),
+        )
+        .unwrap()
+    };
+
+    // Nothing in front of from(...), and no option behind the path.
+    let orders = route("OrdersFlowRoute");
+    let expected = r#"
+    public void configure() throws Exception {
+        from("platform-http:/orders")
+            .routeId("ordersFlow")
+            .setBody(constant("orders"))
+            ;
+    }
+"#;
+    assert!(
+        orders.contains(expected),
+        "expected:{expected}\nin:\n{orders}"
+    );
+    assert!(
+        !orders.contains("httpMethodRestrict") && !orders.contains("TODO"),
+        "{orders}"
+    );
+
+    let health = route("HealthFlowRoute");
+    let expected = r#"
+    public void configure() throws Exception {
+        from("platform-http:/health?httpMethodRestrict=GET")
+            .routeId("healthFlow")
+            .setBody(constant("up"))
+            ;
+    }
+"#;
+    assert!(
+        health.contains(expected),
+        "expected:{expected}\nin:\n{health}"
+    );
+
+    // Both are reported as done, by the rule.
+    let listeners = decisions_about(&decisions, "http:listener");
+    assert_eq!(listeners.len(), 2, "{decisions:?}");
+    for decision in listeners {
+        assert_eq!(
+            decision.status,
+            report::DecisionStatus::Done,
+            "{}",
+            decision.rationale
+        );
+        assert_eq!(decision.rule_id.as_deref(), Some("http-listener"));
+    }
+
+    // The Kong route of a listener for every method names no method (Kong
+    // then matches all of them); the other one names its own.
+    emitter::emit_kong_config(&camel_ir, out.path()).unwrap();
+    let kong = std::fs::read_to_string(out.path().join("kong/kong.yaml")).unwrap();
+    assert!(
+        kong.contains(
+            "      - name: ordersFlow-route\n        paths:\n          - /orders\n        \
+             strip_path: false\n"
+        ),
+        "{kong}"
+    );
+    assert!(
+        kong.contains(
+            "      - name: healthFlow-route\n        paths:\n          - /health\n        \
+             methods:\n          - GET\n        strip_path: false\n"
+        ),
+        "{kong}"
+    );
 }
 
 /// A Mule application with the element of `rule` twice, without any

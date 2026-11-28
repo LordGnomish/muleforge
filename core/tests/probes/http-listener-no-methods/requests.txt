@@ -1,0 +1,5 @@
+# Mule accepts every method on a listener without allowedMethods.
+GET /orders
+POST /orders
+PUT /orders
+DELETE /orders

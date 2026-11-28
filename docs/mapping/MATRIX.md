@@ -5,7 +5,7 @@ not read from the mapping rules**: for every row a probe application with that
 element was migrated with the core binary, and the row says what came out
 ([How this was measured](#how-this-was-measured)). The defects this turned up
 are listed under [Known defects](#known-defects). They are documented here;
-the one that has been fixed since says so.
+those that have been fixed since say so.
 
 [Where a `choice` ends](#where-a-choice-ends), [Expressions](#expressions),
 [A rule placeholder without a value](#a-rule-placeholder-without-a-value)
@@ -29,7 +29,7 @@ row in `MIGRATION_REPORT.md` (written there as `Done` / `ManualReview`).
 | **Not measured** | | No probe was written or run for it. Nothing is claimed |
 
 A `DONE` row in a migration report therefore does not mean that the element
-works: of the 98 probes, 30 are in a class whose report status is `DONE`, and
+works: of the 98 probes, 31 are in a class whose report status is `DONE`, and
 16 of those are in one of the two defect classes.
 
 ## Sources (Flow Entry Points)
@@ -39,7 +39,7 @@ The first child of a `<flow>` is taken as its source.
 | Mule element | What is emitted | Class | Notes |
 |---|---|---|---|
 | `http:listener` with `allowedMethods` | `from("platform-http:/orders?httpMethodRestrict=POST")` | Converted | `POST` was answered with 200, `GET` with 405. Host and port of the `http:listener-config` are not carried over: `quarkus.http.port=8080` whatever the config says |
-| `http:listener` without `allowedMethods` | a `TODO` and `from("direct:http-listener-probeFlow")` | Not migrated - flagged only | Rule `http-listener` has the option in its URI template (`...?httpMethodRestrict={allowedMethods}`), and the listener has no such attribute: the source is not migrated, see [A rule placeholder without a value](#a-rule-placeholder-without-a-value). Built and started; `POST` and `GET /orders` were answered with 404 |
+| `http:listener` without `allowedMethods` | `from("platform-http:/orders")` | Converted | Mule accepts every method on such a listener, and so does the endpoint without `httpMethodRestrict`: rule `http-listener` has the option under `camel_params`, where it is left out when the listener has no `allowedMethods` (see [A rule placeholder without a value](#a-rule-placeholder-without-a-value)). Built and started on 2026-11-28; `GET`, `POST`, `PUT` and `DELETE /orders` were answered with 200 and the body of the `set-payload` behind the listener. The probe is in the repository: `core/tests/probes/http-listener-no-methods`. Host and port as in the row above |
 | `kafka:consumer`, `kafka:listener` | `from("kafka:orders.raw?brokers=localhost:19092&groupId=orders-group")` | Converted | Topic and `groupId` from the element, `brokers` from the `bootstrapServers` attribute of its config. Started; not run against a broker |
 | `kafka:message-listener` with a `topic` attribute | the same endpoint | Converted | Built-in mapping, no rule |
 | `kafka:message-listener` without `topic` | `from("direct:kafka-message-listener")` | Not migrated - flagged only | Kafka connector 4.x keeps topic patterns, group ID and bootstrap servers on the `consumer-config` connection, which is not read. The steps of the flow are emitted behind a `direct:` endpoint that nothing sends to |
@@ -138,8 +138,7 @@ report names the rule, its template and the missing attributes:
 Where the value is, is not looked for: the statement of a `db:select` is in
 its `<db:sql>` child, host and port of an SFTP, FTP or mail operation are on
 the connection of its config, the frequency of a `scheduler` is in its
-`<scheduling-strategy>`, and an `http:listener` need not have
-`allowedMethods` at all. None of these is read.
+`<scheduling-strategy>`. None of these is read.
 
 * **A processor** becomes a step that throws, like a `scatter-gather`:
 
@@ -175,19 +174,30 @@ the connection of its config, the frequency of a `scheduler` is in its
   name is taken by a flow or by another route: an application with two
   routes that consume from the same `direct:` endpoint does not start
   (run, see [Known defects](#known-defects), item 21). Run with the
-  per-flow names: an application with two `http:listener` flows without
-  `allowedMethods`, an `sftp:listener` flow, a `scheduler` flow and a
-  listener with `allowedMethods="GET"` was built and started; the last one
-  answered with 200, the paths of the two others with 404. The steps of
-  the flow are
+  per-flow names on 2026-11-26, when an `http:listener` without
+  `allowedMethods` was such a source: an application with two of them, an
+  `sftp:listener` flow, a `scheduler` flow and a listener with
+  `allowedMethods="GET"` was built and started; the last one answered with
+  200, the paths of the two others with 404. The steps of the flow are
   emitted behind it and do not run. The generated smoke test of the route
   is the one of a route without HTTP source; `docs/flows/<flow>.md` says
   "**Source not migrated:** `sftp:listener` - ..." and the route diagram
   labels the source `NOT MIGRATED: sftp:listener`.
 
 The options a rule lists under `camel_params` (the Kafka `brokers` and
-`groupId`) are the ones an endpoint works without: an option whose value is
-missing is left out of the URI, and the element stays `DONE`.
+`groupId`, the `httpMethodRestrict` of an `http:listener`) are the ones an
+endpoint works without: an option whose value is missing is left out of the
+URI, and the element stays `DONE`.
+
+An option belongs there only if the endpoint without it does what the Mule
+element without the attribute does. `allowedMethods` is such an attribute:
+Mule accepts every method on a listener that does not have it, and
+`from("platform-http:/orders")` answered `GET`, `POST`, `PUT` and `DELETE`
+(measured on 2026-11-28, see [How this was measured](#how-this-was-measured)).
+Until then rule `http-listener` had the option in its URI template
+(`platform-http:{path}?httpMethodRestrict={allowedMethods}`), and a listener
+without `allowedMethods` was a source that is not migrated. `{path}` is still
+needed.
 
 What used to be emitted: the template with the placeholder still in it,
 reported `DONE` - `.to("sql:{query}?dataSource=default")`,
@@ -834,7 +844,7 @@ them.
 | `application.properties`, `application.prod.properties` | yes | HTTP port (always 8080), application name, health, Camel context name. A JMS probe additionally got `quarkus.artemis.*` keys; the database and Kafka probes got nothing about a data source or brokers |
 | `Dockerfile` | yes | Stages `build`, `jvm`, `native-build` and `native`. Not built |
 | Kubernetes manifests | yes | `k8s/base` (deployment, service, configmap, kustomization), `k8s/overlays/dev` and `prod` (with an HPA). Not applied |
-| Kong Gateway config | yes, with `emit_kong_config` | `kong/kong.yaml`. Not validated |
+| Kong Gateway config | yes, with `emit_kong_config` | `kong/kong.yaml`. Not validated. The route of an `http:listener` has the `allowedMethods` of the listener as its `methods`, and no `methods` if the listener has none |
 | GitHub Actions workflows | yes | `.github/workflows/ci.yaml` and `release.yaml`. Not run |
 | Smoke tests (JUnit 5) | yes | `src/test/java/generated/<Flow>RouteTest.java`. Compiled in all 98 probes, not run |
 | Migration report | yes | `MIGRATION_REPORT.md`: one row per element that was mapped, with status, rule id and rationale. Its `File` and `Flow` columns are empty and its `Line` column is not a line number (543 for an element on line 10 of a file of 26 lines). The processors in a scope that is not migrated have no row. No row had the status `Skipped` in any probe |
@@ -913,7 +923,7 @@ no rule.
 | `ftp-listener` | `ftp.yaml` | `ftp:listener` | `ftp://{host}:{port}/{directory}` | Not migrated - flagged only |
 | `ftp-read` | `ftp.yaml` | `ftp:read` | `ftp://{host}:{port}/{directory}` | Not migrated - fails loudly |
 | `ftp-write` | `ftp.yaml` | `ftp:write` | `ftp://{host}:{port}/{path}` | Not migrated - fails loudly |
-| `http-listener` | `http.yaml` | `http:listener` | `platform-http:{path}?httpMethodRestrict={allowedMethods}` | Converted; Not migrated - flagged only |
+| `http-listener` | `http.yaml` | `http:listener` | `platform-http:{path}` | Converted |
 | `http-request` | `http.yaml` | `http:request` | `http:{url}{path}?httpMethod={method}` | Not migrated - fails loudly |
 | `jms-listener` | `jms.yaml` | `jms:listener` | `jms:queue:{destination}` | Breaks the build or startup |
 | `jms-publish` | `jms.yaml` | `jms:publish` | `jms:queue:{destination}` | Wrong, reported `DONE` |
@@ -1018,18 +1028,48 @@ reported `DONE`"; 20 are now "Not migrated - fails loudly" and 9
 "Not migrated - flagged only". With the 69 others: 98 built, 87 started, 11
 did not.
 
-Probes per class now: Converted 14, Converted, to review 3, Wrong, reported
-`DONE` 5, Breaks the build or startup 11, Not migrated - fails loudly 25,
-Not migrated - flagged only 40.
+Probes per class on 2026-11-26: Converted 14, Converted, to review 3, Wrong,
+reported `DONE` 5, Breaks the build or startup 11, Not migrated - fails
+loudly 25, Not migrated - flagged only 40.
+
+### Measured again on 2026-11-28
+
+One probe, `http:listener` without `allowedMethods`, after rule
+`http-listener` got `httpMethodRestrict` as an option (`camel_params`)
+instead of as a part of its URI template (branch
+`autopilot/2026-11-28-http-listener-all-methods` at `4897d0a`). The 98
+probes of 2026-11-25 were not kept, so this one was written again: a flow
+with `<http:listener config-ref="..." path="/orders"/>` and a
+`<set-payload value="orders"/>` behind it. It is in the repository as
+`core/tests/probes/http-listener-no-methods`, with the script that ran it
+(`core/tests/probes/run-probe.sh`, see `core/tests/probes/README.md`):
+
+* Migrated with the binary built from the branch: `from("platform-http:/orders")`
+  without a `TODO`; `http:listener` and `set-payload` are `Done` in the
+  report, the listener by rule `http-listener`.
+* `mvn -B -q -DskipTests package` passed (Maven 3.9.11, JDK 21, Quarkus
+  3.33.1, Camel 4.18.0), with the generated test compiled.
+* The application started, and `GET`, `POST`, `PUT` and `DELETE /orders` were
+  each answered with 200 and the body `orders`.
+
+The other 97 probes were not run again. What the change does to them was
+not measured; the tests of the core say that a listener with
+`allowedMethods`, which most of them start with, gets the endpoint it had
+(`platform-http:<path>?httpMethodRestrict=<allowedMethods>`).
+
+The probe moves from "Not migrated - flagged only" to "Converted". Probes
+per class now: Converted 15, Converted, to review 3, Wrong, reported `DONE`
+5, Breaks the build or startup 11, Not migrated - fails loudly 25, Not
+migrated - flagged only 39.
 
 ## Known defects
 
 Found by the measurement of 2026-11-25. Each is what was observed, in one
-line. Item 1 has been fixed since; the others have not, and an item says so
-where that fix changed what its probes show.
+line. Items 1 and 2 have been fixed since; the others have not, and an item
+says so where the fix of item 1 changed what its probes show.
 
-1. **Fixed** (2026-11-26, see [A rule placeholder without a value](#a-rule-placeholder-without-a-value)). A rule with a `camel_uri` left every placeholder that is not an attribute of the element in the URI and reported `DONE`: `sql:{query}`, `sql-stored:{procedureName}`, `http:{url}...`, `amqp:queue:{destination}`, `sftp:{host}:{port}/...`, `ftp://{host}:{port}/...`, `imap://{host}:{port}`, `pop3://{host}:{port}`, `smtp://{host}:{port}`, `file:{directory}`, `timer:scheduler?period={frequency}`, `cxf://{address}?...`, `salesforce:query?sObjectQuery={query}`, `...?sObjectName={type}`, `file:in?recursive={recursive}`, `platform-http:/orders?httpMethodRestrict={allowedMethods}`. Such an element is now not migrated and `MANUAL_REVIEW`. The values themselves are still not read: that is what remains of items 2, 6, 7, 8 and 12.
-2. `http:listener` without `allowedMethods` is not migrated (a `direct:` endpoint, flagged): the option is in the URI template of rule `http-listener`, where every placeholder is needed. Before the fix of item 1 the generated smoke test did not compile (`.when().{allowedmethods}("/orders")`) and the application did not start (`No enum constant ...Method.{ALLOWEDMETHODS}`). Run on 2026-11-26, outside the probes: with the option left out (`from("platform-http:/orders")`, from a copy of the rule that has `httpMethodRestrict` under `camel_params`) the endpoint answered `GET`, `POST`, `PUT`, `DELETE`, `PATCH`, `HEAD` and `OPTIONS` with 200 or 204; without any rule, the built-in mapping makes up `httpMethodRestrict=GET` and reports `DONE`, and every method but `GET` was answered with 405.
+1. **Fixed** (2026-11-26, see [A rule placeholder without a value](#a-rule-placeholder-without-a-value)). A rule with a `camel_uri` left every placeholder that is not an attribute of the element in the URI and reported `DONE`: `sql:{query}`, `sql-stored:{procedureName}`, `http:{url}...`, `amqp:queue:{destination}`, `sftp:{host}:{port}/...`, `ftp://{host}:{port}/...`, `imap://{host}:{port}`, `pop3://{host}:{port}`, `smtp://{host}:{port}`, `file:{directory}`, `timer:scheduler?period={frequency}`, `cxf://{address}?...`, `salesforce:query?sObjectQuery={query}`, `...?sObjectName={type}`, `file:in?recursive={recursive}`, `platform-http:/orders?httpMethodRestrict={allowedMethods}`. Such an element is now not migrated and `MANUAL_REVIEW`. The values themselves are still not read: that is what remains of items 6, 7, 8 and 12.
+2. **Fixed** (2026-11-28, see [Measured again on 2026-11-28](#measured-again-on-2026-11-28)). `http:listener` without `allowedMethods` was not what Mule runs: before the fix of item 1 the generated smoke test did not compile (`.when().{allowedmethods}("/orders")`) and the application did not start (`No enum constant ...Method.{ALLOWEDMETHODS}`); after it the listener was not migrated (a `direct:` endpoint, flagged), because the option was in the URI template of rule `http-listener`, where every placeholder is needed. The rule now has `httpMethodRestrict` under `camel_params`: the listener is `from("platform-http:/orders")`, reported `DONE`, and the probe answered `GET`, `POST`, `PUT` and `DELETE` with 200. Run on 2026-11-26, outside the probes, and not again: without any rule, the built-in mapping makes up `httpMethodRestrict=GET` and reports `DONE`, and every method but `GET` was answered with 405.
 3. `logger` with `#[payload.field]` in its message is reported `DONE` and the application does not start: `No language could be found for: bean`.
 4. `vm:listener`, `vm:publish`, `vm:consume`: `seda:` endpoints without `camel-quarkus-seda` in the `pom.xml`; the application does not start.
 5. `jms:listener`, `jms:publish`, `jms:consume`: no JMS client and no connection factory in the emitted project (`connectionFactory must be specified`); a listener stops the application from starting. A topic listener is emitted as `jms:queue:`.

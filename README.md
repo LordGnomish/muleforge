@@ -125,14 +125,16 @@ MuleForge is a migration **assistant**, not a magic converter, and at this stage
 
 | Class of the probe | Probes | What it means |
 |---|---|---|
-| Converted | 14 | A Camel endpoint or step with the values of the Mule element, reported `DONE`. The emitted project built and the application started |
+| Converted | 15 | A Camel endpoint or step with the values of the Mule element, reported `DONE`. The emitted project built and the application started |
 | Converted, to review | 3 | Emitted and working on an assumption that is stated in the route and in the report (`MANUAL_REVIEW`) |
 | Wrong, reported `DONE` | 5 | A defect: the application starts, but the step is not what the Mule element says and fails, or works on something else, when it is reached |
 | Breaks the build or startup | 11 | A defect: reported `DONE`, and the emitted project does not build or the application does not start |
 | Not migrated - fails loudly | 25 | `MANUAL_REVIEW`; the route fails at that step instead of going on with a wrong result |
-| Not migrated - flagged only | 40 | `MANUAL_REVIEW`; a `// TODO` comment, and the route goes on without the step (for a source: the route consumes from a `direct:` endpoint that nothing sends to) |
+| Not migrated - flagged only | 39 | `MANUAL_REVIEW`; a `// TODO` comment, and the route goes on without the step (for a source: the route consumes from a `direct:` endpoint that nothing sends to) |
 
-All 98 emitted projects build. 29 of the probes in the two "not migrated" classes are there because the value their mapping rule needs is not an attribute of the element (the statement of a `db:select`, the host and port of a connector config, ...) and is not read yet: such an element is flagged with what is missing, instead of being emitted with a placeholder in its endpoint.
+All 98 emitted projects build. 28 of the probes in the two "not migrated" classes are there because the value their mapping rule needs is not an attribute of the element (the statement of a `db:select`, the host and port of a connector config, ...) and is not read yet: such an element is flagged with what is missing, instead of being emitted with a placeholder in its endpoint.
+
+The counts are those of 2026-11-28: on that day the probe of an `http:listener` without `allowedMethods` moved from "Not migrated - flagged only" to "Converted" (it now accepts every method, as Mule does), and it is the one probe that was run again. It is in the repository and can be re-run, see [core/tests/probes](./core/tests/probes/README.md); the other 97 stand as measured on 2026-11-25 and 2026-11-26.
 
 These are counts of probes, not a share of a typical Mule application: the probes weigh every element the same, and no percentage of "automated" migration is derived from them.
 
@@ -140,7 +142,7 @@ These are counts of probes, not a share of a typical Mule application: the probe
 
 | Category | Converted | Emitted, but wrong or breaking (reported `DONE`) | Flagged `MANUAL_REVIEW` (to review, or not migrated) |
 |---|---|---|---|
-| HTTP | `http:listener` with `allowedMethods` | | `http:listener` without `allowedMethods` (source not migrated), `http:request` (fails loudly: the rule needs a `url` and a `path`) |
+| HTTP | `http:listener`, with `allowedMethods` and without (every method) | | `http:request` (fails loudly: the rule needs a `url` and a `path`) |
 | Messaging | Kafka `consumer`, `listener`, `message-listener` with a `topic`, `publish` | JMS `listener` (does not start), `publish`, `consume`; VM `listener`, `publish`, `consume` (do not start) | AMQP `listener` (source not migrated), `publish` (fails loudly); `kafka:message-listener` of Kafka connector 4.x (no `topic` attribute), Anypoint MQ |
 | Database | | | `db:select`, `insert`, `update`, `delete`, `stored-procedure` (fail loudly: the SQL is not read) |
 | File I/O | | `file:listener` with `recursive`, `file:write` | `file:listener` without `recursive`, SFTP and FTP `listener` (source not migrated); `file:read`, SFTP and FTP `write`, `read` (fail loudly) |

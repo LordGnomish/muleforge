@@ -2365,14 +2365,14 @@ mappings:
     }
 
     /// No value is made up for the missing one either: the built-in
-    /// mappings behind the rules would take `GET`, `60000`, `/tmp/input`.
+    /// mappings behind the rules would take `/`, `60000`, `/tmp/input`.
     #[test]
     fn source_with_a_placeholder_it_cannot_fill_does_not_fall_back_to_a_made_up_value() {
         let rules = shipped_rules();
         for (source, missing) in [
             (
-                elem("http", "listener", &[("path", "/orders")]),
-                "attribute allowedMethods",
+                elem("http", "listener", &[("allowedMethods", "GET")]),
+                "attribute path",
             ),
             (elem("", "scheduler", &[]), "attribute frequency"),
             (
@@ -2401,6 +2401,23 @@ mappings:
             "platform-http:/orders?httpMethodRestrict=GET"
         );
         map_source(&http_listener(), &rules, &mut decisions, &mut Vec::new());
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(decisions[0].status, DecisionStatus::Done);
+        assert_eq!(decisions[0].rule_id.as_deref(), Some("http-listener"));
+    }
+
+    /// `allowedMethods` is not a value the endpoint needs: Mule accepts
+    /// every method on a listener without it, and so does `platform-http`
+    /// without `httpMethodRestrict`. The option drops out, and no method is
+    /// made up for it (the built-in mapping behind the rule would take
+    /// `GET`).
+    #[test]
+    fn http_listener_without_allowed_methods_is_the_endpoint_without_the_option() {
+        let rules = shipped_rules();
+        let listener = elem("http", "listener", &[("path", "/orders")]);
+        let mut decisions = Vec::new();
+        assert_eq!(source_uri(&listener, &rules), "platform-http:/orders");
+        map_source(&listener, &rules, &mut decisions, &mut Vec::new());
         assert_eq!(decisions.len(), 1);
         assert_eq!(decisions[0].status, DecisionStatus::Done);
         assert_eq!(decisions[0].rule_id.as_deref(), Some("http-listener"));
@@ -2435,7 +2452,7 @@ mappings:
     /// same endpoint"), and a flow-ref must not reach a placeholder.
     #[tokio::test]
     async fn every_flow_whose_source_is_not_migrated_consumes_from_an_endpoint_of_its_own() {
-        let listener = || elem("http", "listener", &[("path", "/orders")]);
+        let listener = || elem("sftp", "listener", &[("directory", "inbox")]);
         let camel = map_flows_with_shipped_rules(vec![
             flow("ordersFlow", false, vec![listener(), logger("orders")]),
             flow("pricesFlow", false, vec![listener(), logger("prices")]),
@@ -2444,14 +2461,14 @@ mappings:
             flow("get:/stock", false, vec![listener()]),
             // A sub-flow that has the name a placeholder would get, called
             // twice so that it is a route of its own.
-            flow("http-listener-callerFlow", true, vec![logger("shared")]),
+            flow("sftp-listener-callerFlow", true, vec![logger("shared")]),
             flow(
                 "callerFlow",
                 false,
                 vec![
                     listener(),
-                    elem("", "flow-ref", &[("name", "http-listener-callerFlow")]),
-                    elem("", "flow-ref", &[("name", "http-listener-callerFlow")]),
+                    elem("", "flow-ref", &[("name", "sftp-listener-callerFlow")]),
+                    elem("", "flow-ref", &[("name", "sftp-listener-callerFlow")]),
                 ],
             ),
         ])
@@ -2459,23 +2476,23 @@ mappings:
 
         assert_eq!(
             placeholder_of(&camel, "ordersFlow"),
-            "direct:http-listener-ordersFlow"
+            "direct:sftp-listener-ordersFlow"
         );
         assert_eq!(
             placeholder_of(&camel, "pricesFlow"),
-            "direct:http-listener-pricesFlow"
+            "direct:sftp-listener-pricesFlow"
         );
         assert_eq!(
             placeholder_of(&camel, "get:\\stock"),
-            "direct:http-listener-get--stock"
+            "direct:sftp-listener-get--stock"
         );
         assert_eq!(
             placeholder_of(&camel, "get:/stock"),
-            "direct:http-listener-get--stock-2"
+            "direct:sftp-listener-get--stock-2"
         );
         assert_eq!(
             placeholder_of(&camel, "callerFlow"),
-            "direct:http-listener-callerFlow-2"
+            "direct:sftp-listener-callerFlow-2"
         );
 
         let consumed: Vec<String> = camel.routes.iter().map(|r| r.source.uri()).collect();
@@ -2492,7 +2509,7 @@ mappings:
             "ordersFlow",
             false,
             vec![
-                elem("http", "listener", &[("path", "/orders")]),
+                elem("sftp", "listener", &[("directory", "inbox")]),
                 logger("orders"),
             ],
         )])

@@ -6,7 +6,14 @@ mappings:
   - id: http-listener
     mule_ns: http
     mule_name: listener
-    camel_uri: "platform-http:{path}?httpMethodRestrict={allowedMethods}"
+    # allowedMethods is optional in Mule: a listener without it accepts every
+    # method, and so does platform-http without httpMethodRestrict. The option
+    # is therefore under camel_params, where it is left out of the URI when
+    # the listener does not set it, and not in camel_uri, where every
+    # placeholder is needed.
+    camel_uri: "platform-http:{path}"
+    camel_params:
+      httpMethodRestrict: "{allowedMethods}"
     camel_component: platform-http
     maven_deps:
       - group_id: org.apache.camel.quarkus

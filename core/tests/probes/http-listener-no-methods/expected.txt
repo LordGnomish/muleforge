@@ -1,0 +1,14 @@
+# report: element | status | rule
+`http:listener` | Done | http-listener
+`set-payload` | Done | set-payload
+# routes: from(...) and TODO lines
+from("platform-http:/orders")
+# build
+ok
+# start
+ok
+# requests
+GET /orders -> 200 orders
+POST /orders -> 200 orders
+PUT /orders -> 200 orders
+DELETE /orders -> 200 orders
