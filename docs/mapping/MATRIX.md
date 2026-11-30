@@ -49,8 +49,9 @@ The first child of a `<flow>` is taken as its source.
 | `file:listener` without `recursive` | a `TODO` and `from("direct:file-listener-probeFlow")` | Not migrated - flagged only | Rule `file-listener` has `recursive={recursive}` in its URI template, and the listener has no such attribute. Built and started |
 | `sftp:listener` | a `TODO` and `from("direct:sftp-listener-probeFlow")` | Not migrated - flagged only | Host and port are on the `sftp:connection` of the config, which the rule does not read; the `TODO` quotes the endpoint as `sftp:<host>:<port>/inbox`. Built and started |
 | `ftp:listener` | a `TODO` and `from("direct:ftp-listener-probeFlow")` | Not migrated - flagged only | As `sftp:listener` |
-| `scheduler` with `<fixed-frequency frequency="5000"/>` | a `TODO` and `from("direct:scheduler-probeFlow")` | Not migrated - flagged only | `frequency` is an attribute of `<fixed-frequency>` in the `<scheduling-strategy>`, not of `<scheduler>`: rule `scheduler-fixed` has no value for `period={frequency}`, and no timer is emitted. Built and started |
-| `scheduler` with `<cron expression="..."/>` | the same `TODO` and `direct:` endpoint | Not migrated - flagged only | The cron expression is not read; no `quartz:` endpoint is emitted. The row in the report is that of rule `scheduler-fixed`; rule `scheduler-cron`, written for an element `scheduling-strategy:cron-scheduler`, did not match |
+| `scheduler` with `<fixed-frequency frequency="2" startDelay="5" timeUnit="SECONDS"/>` | a `TODO` and `from("timer:probeFlow?period=2000&delay=5000")` | Converted, to review | Period and start delay in milliseconds, the timer named after the flow. Built and started on 2026-11-30; the flow ran 5.0, 7.0, 9.0 and 11.0 s after the route had started. `MANUAL_REVIEW`: what happens when a run is still in progress at the next tick is not known to be the same, see [The schedule of a scheduler](#the-schedule-of-a-scheduler). The probe is in the repository: `core/tests/probes/scheduler-fixed-frequency` |
+| `scheduler` with `<cron expression="0/2 * * * * ?" timeZone="Europe/Istanbul"/>` | a `TODO` and `from("quartz:probeFlow?cron=0/2+*+*+*+*+?&trigger.timeZone=Europe/Istanbul")` | Converted, to review | The expression with `+` for its spaces, the time zone on the trigger. Built and started on 2026-11-30; the flow ran at every even second, 6 times in 10 s. `MANUAL_REVIEW` for the same reason. The probe is in the repository: `core/tests/probes/scheduler-cron` |
+| `scheduler` without exactly one `<fixed-frequency>` or `<cron>` in one `<scheduling-strategy>`, or with a value that cannot be read | a `TODO` and `from("direct:scheduler-<flow>")` | Not measured | No probe. The tests of the core say: not migrated, `MANUAL_REVIEW`, no timer or quartz endpoint and no schedule made up; see [The schedule of a scheduler](#the-schedule-of-a-scheduler) |
 | `email:listener-imap` | a `TODO` and `from("direct:email-listener-imap-probeFlow")` | Not migrated - flagged only | Host and port are on the connection of the config, which the rule does not read. Built and started |
 | `email:listener-pop3` | a `TODO` and `from("direct:email-listener-pop3-probeFlow")` | Not migrated - flagged only | As `email:listener-imap` |
 | `vm:listener` | `from("seda:work")` | Breaks the build or startup | `No endpoint could be found for: seda://work`: the rule adds no dependency and `camel-quarkus-seda` is not in the emitted `pom.xml` |
@@ -58,6 +59,98 @@ The first child of a `<flow>` is taken as its source.
 | `salesforce:subscribe-topic-listener` | `from("direct:salesforce-subscribe-topic-listener")` | Not migrated - flagged only | `Unknown source`, no rule |
 | `anypoint-mq:subscriber` | `from("direct:anypoint-mq-subscriber")` | Not migrated - flagged only | `Unknown source`. `mappings/connectors/kafka.yaml` has rules for Anypoint MQ, but the files in `mappings/connectors/` are not loaded |
 | a flow without source (its first child is a processor) | `from("direct:logger")`, `from("direct:set-payload")`; the processor itself is not emitted | Not migrated - flagged only | The first processor is reported as `Unknown source: logger - needs manual mapping` and left out of the route. With a `set-payload` first there is a second row for it, `DONE`, from its rule |
+
+### The schedule of a scheduler
+
+A Mule 4 `<scheduler>` has its schedule in the one element of its
+`<scheduling-strategy>`, a `<fixed-frequency>` or a `<cron>`, and not in
+attributes of its own. The mapper reads that element and applies its rule
+(`scheduler-fixed`, `scheduler-cron` in `mappings/scheduler.yaml`) to the
+schedule in the form a Camel endpoint takes, not to the attributes as they
+are written:
+
+| Mule | Camel | The two pages |
+|---|---|---|
+| `frequency` in `timeUnit` (defaults: `1000`, `MILLISECONDS`) | `timer:<flow>?period=<milliseconds>` | Mule: "The frequency at which the Scheduler triggers the flow given the timeUnit setting", the unit one of "MILLISECONDS, SECONDS, MINUTES, HOURS, or DAYS". Camel: `period`, "Generate periodic events every period"; the example of the page, `period=60000`, is "an event every 60 seconds" |
+| `startDelay` in `timeUnit` (default: `0`) | `delay=<milliseconds>`, always written | Mule: "The amount of time to delay execution of the Scheduler for the first time after the application starts. This property uses the same timeUnit as the frequency." Camel: `delay`, "The number of milliseconds to wait before the first event is generated. [...] The default value is 1000": left out, the first run would come a second late |
+| `expression` of a `<cron>` | `quartz:<flow>?cron=<expression>`, with a `+` for the spaces between its fields | Mule: "The Scheduler supports Quartz Cron expressions", six fields and an optional year. Camel: "Quartz supports Cron-like expressions [...] You can use these expressions in the cron URI parameter; though, to preserve valid URI encoding, we allow + to be used instead of spaces" |
+| `timeZone` of a `<cron>` | `trigger.timeZone=<timeZone>`; no option without one | Mule: "Java time zone values are supported". Camel: "The timeZone value is the values accepted by java.util.TimeZone" |
+| the flow | the name of the timer, or of the trigger | Camel: the timer name "is created and shared across endpoints. So if you use the same name for all your timer endpoints, only one Timer object and thread will be used"; "The combination of group name and trigger name should be unique". Each flow gets its own, a number behind it if two flow names are the same once they are safe for a URI |
+
+A scheduler is emitted and reported `MANUAL_REVIEW`, never `DONE`. What is
+not established to be the same is in the `TODO` and in the report:
+
+```java
+// TODO: review the source of this flow (Mule: scheduler)
+// - converted assuming a run of the flow has ended when the next one is due. If it has not, Mule starts the next run all the same, or skips it if disallowConcurrentExecution is true (here: not set) or under back-pressure; that the Camel timer endpoint does the same is not established, and disallowConcurrentExecution is not carried over
+// - every instance of this application runs the schedule; in a Mule cluster or a multi-worker CloudHub deployment a scheduler runs on the primary node only
+from("timer:probeFlow?period=2000&delay=5000")
+    .routeId("probeFlow")
+    .log(LoggingLevel.INFO, "tick of the fixed-frequency probe")
+```
+
+* **A run that is still in progress at the next tick.** Mule: "By default,
+  the Scheduler does not wait for one execution of a given flow to complete
+  before executing another instance of the flow at the configured cadence";
+  with `disallowConcurrentExecution="true"` it "skips its scheduled
+  execution if a previous execution is still running", and "If
+  back-pressure occurs because no resources are available at the time of
+  the scheduled trigger, Mule skips that execution". What the timer and the
+  quartz endpoint do then was not measured (the flow of a probe ends at
+  once; the timer ran every run on the same thread, quartz each on another
+  worker thread), and `disallowConcurrentExecution` is not carried over.
+* **The number of instances.** Mule: "In a Mule runtime engine cluster or
+  multi-worker CloudHub deployment, the Scheduler executes only on the
+  primary node (that is, only in one Mule instance)." Every instance of the
+  emitted application runs its timer or trigger, and the generated
+  `k8s/overlays/prod` asks for three.
+* **A `<cron>` without `timeZone`** has a third line. Mule: "Schedulers use
+  the same time zone as the machine on which Mule is running. However, if
+  an application is running in CloudHub, the Scheduler conforms to the UTC
+  time zone". The endpoint names no time zone either, so the application
+  has to run in the same one.
+* An attribute of the three elements that is not read (other than what
+  Anypoint Studio adds, `doc:name`, `doc:id`) is named in a line of its own.
+
+No schedule is made up. A scheduler is **not migrated** (the `direct:`
+endpoint of a source that is not migrated, see
+[A rule placeholder without a value](#a-rule-placeholder-without-a-value),
+with the reason in its `TODO` and in the report) if
+
+* it does not have exactly one `<scheduling-strategy>` with exactly one
+  `<fixed-frequency>` or `<cron>` in it: none, an empty one, both, another
+  element;
+* a value is a `#[...]` expression, or has a `${...}` placeholder that no
+  properties file of the project resolves (one that is resolved is read
+  like a literal);
+* `frequency` is not a whole number greater than 0, `startDelay` not one of
+  0 or more, `timeUnit` not one of the five units, or the milliseconds are
+  more than a Java `long`. Mule's page does not say what the scheduler does
+  with 0, with a negative number or with anything else;
+* a `<cron>` has no `expression` ("There is no default cron expression"),
+  the expression has a character other than letters, digits, spaces and
+  `* ? , / -`, or the `timeZone` one other than letters, digits and
+  `/ _ -`. `#` (Quartz: the nth weekday of a month) and a zone like `GMT+3`
+  are therefore not written: how they have to be written in an endpoint
+  URI, where `+` is a space of the expression, was not established;
+* no rule with a `camel_uri` is loaded for the element. The built-in
+  mapping used to emit `timer:scheduler?period=60000` then, reported
+  `DONE`.
+
+Measured on 2026-11-30 (see
+[Measured again on 2026-11-30](#measured-again-on-2026-11-30)): the two
+probes, and that the time zone is used. Not measured: a flow that runs
+longer than its period, more than one instance, an expression with a day, a
+month or a year. `fixedRate` of the timer is left at Camel's default
+(`false`); the two pages do not say whether Mule times a run from the run
+before or from the first one. The Mule side rests on the documentation; no
+Mule runtime was used.
+
+The pages, read on 2026-11-30: MuleSoft, Scheduler Endpoint (Trigger),
+<https://docs.mulesoft.com/mule-runtime/latest/scheduler-concept>; Apache
+Camel 4.18, Timer,
+<https://camel.apache.org/components/4.18.x/timer-component.html>, and
+Quartz, <https://camel.apache.org/components/4.18.x/quartz-component.html>.
 
 ## Processors (Mid-Flow)
 
@@ -137,8 +230,9 @@ report names the rule, its template and the missing attributes:
 
 Where the value is, is not looked for: the statement of a `db:select` is in
 its `<db:sql>` child, host and port of an SFTP, FTP or mail operation are on
-the connection of its config, the frequency of a `scheduler` is in its
-`<scheduling-strategy>`. None of these is read.
+the connection of its config. Neither is read. (The schedule of a
+`scheduler`, which is in its `<scheduling-strategy>`, is read since
+2026-11-30: see [The schedule of a scheduler](#the-schedule-of-a-scheduler).)
 
 * **A processor** becomes a step that throws, like a `scatter-gather`:
 
@@ -887,6 +981,13 @@ migrates an element without attributes for every rule in this table. A
 rule without `camel_uri` only puts its id on the report row of the built-in
 mapping, if there is one, and adds its dependencies.
 
+The two rules in `scheduler.yaml` are for the element in the
+`<scheduling-strategy>` of a `<scheduler>`, and the mapper applies them to
+the scheduler of a flow: their placeholders are filled from the schedule it
+has read (`{flow}`, `{periodMillis}`, `{delayMillis}`, `{cron}`,
+`{timeZone}`), and the scheduler is `MANUAL_REVIEW`, see
+[The schedule of a scheduler](#the-schedule-of-a-scheduler).
+
 The two files in `mappings/connectors/` (`http.yaml`, `kafka.yaml`, with rules
 such as `mule.http.listener` and `mule.anypoint-mq.subscriber`) are not
 loaded: the loader (`mapper::load_rules`) reads the files directly in
@@ -942,8 +1043,8 @@ no rule.
 | `sfdc-delete` | `salesforce.yaml` | `salesforce:delete` | `salesforce:deleteSObject?sObjectName={type}` | Not migrated - fails loudly |
 | `sfdc-upsert` | `salesforce.yaml` | `salesforce:upsert` | `salesforce:upsertSObject?sObjectName={type}&sObjectIdName={externalIdFieldName}` | Not migrated - fails loudly |
 | `sfdc-subscribe-topic` | `salesforce.yaml` | `salesforce:subscribe-topic` | `salesforce:subscribe?topicName={topic}` | Breaks the build or startup |
-| `scheduler-fixed` | `scheduler.yaml` | `scheduler` | `timer:scheduler?period={frequency}` | Not migrated - flagged only |
-| `scheduler-cron` | `scheduler.yaml` | `scheduling-strategy:cron-scheduler` | `quartz:scheduler?cron={expression}` | Matches nothing. A scheduler with a `cron` strategy is Not migrated - flagged only, under `scheduler-fixed` |
+| `scheduler-fixed` | `scheduler.yaml` | `fixed-frequency`, in the `scheduling-strategy` of a `scheduler` | `timer:{flow}?period={periodMillis}&delay={delayMillis}` | Converted, to review |
+| `scheduler-cron` | `scheduler.yaml` | `cron`, in the `scheduling-strategy` of a `scheduler` | `quartz:{flow}?cron={cron}` | Converted, to review |
 | `sftp-listener` | `sftp.yaml` | `sftp:listener` | `sftp:{host}:{port}/{directory}` | Not migrated - flagged only |
 | `sftp-read` | `sftp.yaml` | `sftp:read` | `sftp:{host}:{port}/{directory}` | Not migrated - fails loudly |
 | `sftp-write` | `sftp.yaml` | `sftp:write` | `sftp:{host}:{port}/{path}` | Not migrated - fails loudly |
@@ -1058,23 +1159,81 @@ not measured; the tests of the core say that a listener with
 (`platform-http:<path>?httpMethodRestrict=<allowedMethods>`).
 
 The probe moves from "Not migrated - flagged only" to "Converted". Probes
-per class now: Converted 15, Converted, to review 3, Wrong, reported `DONE`
-5, Breaks the build or startup 11, Not migrated - fails loudly 25, Not
-migrated - flagged only 39.
+per class on 2026-11-28: Converted 15, Converted, to review 3, Wrong,
+reported `DONE` 5, Breaks the build or startup 11, Not migrated - fails
+loudly 25, Not migrated - flagged only 39.
+
+### Measured again on 2026-11-30
+
+Two probes, the `scheduler` with a fixed frequency and the one with a cron
+expression, after the mapper started to read the schedule from the
+`<scheduling-strategy>` (see
+[The schedule of a scheduler](#the-schedule-of-a-scheduler); branch
+`autopilot/2026-11-30-scheduler-schedule` at `060d27f`). The probes of
+2026-11-25 were not kept, so both were written again, with schedules that
+fire within seconds: a flow with the scheduler and a `logger` behind it.
+They are in the repository as `core/tests/probes/scheduler-fixed-frequency`
+and `core/tests/probes/scheduler-cron`. A scheduler has no request to send:
+`run-probe.sh` now also counts the lines the application logs by itself
+(`log.txt` of a probe, see `core/tests/probes/README.md`).
+
+* `<fixed-frequency frequency="2" startDelay="5" timeUnit="SECONDS"/>`:
+  `from("timer:probeFlow?period=2000&delay=5000")` with a `TODO`;
+  `scheduler` is `ManualReview` in the report, by rule `scheduler-fixed`.
+  `mvn -B -q -DskipTests package` passed (Maven 3.9.11, JDK 21, Quarkus
+  3.33.1, Camel 4.18.0) and the application started. The `logger` wrote its
+  line 5.008, 7.001, 9.000 and 11.000 s after the route had started: 4 runs
+  in the 12 s that were watched, as the schedule says (the fifth is due at
+  13 s). With the delay of 1000 ms a Camel timer has by itself there would
+  have been 6 or 7.
+* `<cron expression="0/2 * * * * ?" timeZone="Europe/Istanbul"/>`:
+  `from("quartz:probeFlow?cron=0/2+*+*+*+*+?&trigger.timeZone=Europe/Istanbul")`
+  with a `TODO`; `ManualReview`, by rule `scheduler-cron`. Built and
+  started; Camel logged the job with `cron=0/2 * * * * ?`. The `logger`
+  wrote its line at 23:16:06.678, :08.002, :10.002, :12.002, :14.001 and
+  :16.002 UTC: 6 runs in the 10 s that were watched, one at every even
+  second.
+* The time zone, once, outside the probes: the same application with one
+  hour of the day in the expression (`0/2 * <hour> * * ?`,
+  `timeZone="Europe/Istanbul"`), at 23:12 UTC, which is 02:12 in Istanbul.
+  With hour 2 the flow ran 5 times in 8 s; with hour 23 it did not run, and
+  Quartz logged 2026-12-01T20:00:00 UTC, which is 23:00 in Istanbul, as the
+  next fire time.
+* Also once, outside the probes: a fixed frequency of 2 seconds without
+  `startDelay` (`from("timer:probeFlow?period=2000&delay=0")`) ran 9 ms
+  after the route had started and every 2.000 s from then on; a `<cron>`
+  with commas and without `timeZone` (`expression="0,3,4 * * * * ?"`,
+  `from("quartz:probeFlow?cron=0,3,4+*+*+*+*+?")`) was scheduled by Camel
+  as `cron=0,3,4 * * * * ?` with second 0 of the next minute as its next
+  fire time (it was not watched until then).
+* `http-listener-no-methods` was run again with the changed script and gave
+  what it gave on 2026-11-28.
+
+The other 95 probes were not run again, and what the change does to them
+was not measured. As they are described above, none of them has a
+`scheduler`; the golden files of the core, which have none either, are
+unchanged. Also not measured: what the "to review" is about (a run that is
+still in progress at the next tick, more than one instance), and a
+scheduler that is not migrated.
+
+The two probes move from "Not migrated - flagged only" to "Converted, to
+review". Probes per class now: Converted 15, Converted, to review 5, Wrong,
+reported `DONE` 5, Breaks the build or startup 11, Not migrated - fails
+loudly 25, Not migrated - flagged only 37.
 
 ## Known defects
 
 Found by the measurement of 2026-11-25. Each is what was observed, in one
-line. Items 1 and 2 have been fixed since; the others have not, and an item
-says so where the fix of item 1 changed what its probes show.
+line. Items 1, 2 and 7 have been fixed since; the others have not, and an
+item says so where the fix of item 1 changed what its probes show.
 
-1. **Fixed** (2026-11-26, see [A rule placeholder without a value](#a-rule-placeholder-without-a-value)). A rule with a `camel_uri` left every placeholder that is not an attribute of the element in the URI and reported `DONE`: `sql:{query}`, `sql-stored:{procedureName}`, `http:{url}...`, `amqp:queue:{destination}`, `sftp:{host}:{port}/...`, `ftp://{host}:{port}/...`, `imap://{host}:{port}`, `pop3://{host}:{port}`, `smtp://{host}:{port}`, `file:{directory}`, `timer:scheduler?period={frequency}`, `cxf://{address}?...`, `salesforce:query?sObjectQuery={query}`, `...?sObjectName={type}`, `file:in?recursive={recursive}`, `platform-http:/orders?httpMethodRestrict={allowedMethods}`. Such an element is now not migrated and `MANUAL_REVIEW`. The values themselves are still not read: that is what remains of items 6, 7, 8 and 12.
+1. **Fixed** (2026-11-26, see [A rule placeholder without a value](#a-rule-placeholder-without-a-value)). A rule with a `camel_uri` left every placeholder that is not an attribute of the element in the URI and reported `DONE`: `sql:{query}`, `sql-stored:{procedureName}`, `http:{url}...`, `amqp:queue:{destination}`, `sftp:{host}:{port}/...`, `ftp://{host}:{port}/...`, `imap://{host}:{port}`, `pop3://{host}:{port}`, `smtp://{host}:{port}`, `file:{directory}`, `timer:scheduler?period={frequency}`, `cxf://{address}?...`, `salesforce:query?sObjectQuery={query}`, `...?sObjectName={type}`, `file:in?recursive={recursive}`, `platform-http:/orders?httpMethodRestrict={allowedMethods}`. Such an element is now not migrated and `MANUAL_REVIEW`. The values themselves are still not read: that is what remains of items 6, 8 and 12 (the schedule of item 7 is read since 2026-11-30).
 2. **Fixed** (2026-11-28, see [Measured again on 2026-11-28](#measured-again-on-2026-11-28)). `http:listener` without `allowedMethods` was not what Mule runs: before the fix of item 1 the generated smoke test did not compile (`.when().{allowedmethods}("/orders")`) and the application did not start (`No enum constant ...Method.{ALLOWEDMETHODS}`); after it the listener was not migrated (a `direct:` endpoint, flagged), because the option was in the URI template of rule `http-listener`, where every placeholder is needed. The rule now has `httpMethodRestrict` under `camel_params`: the listener is `from("platform-http:/orders")`, reported `DONE`, and the probe answered `GET`, `POST`, `PUT` and `DELETE` with 200. Run on 2026-11-26, outside the probes, and not again: without any rule, the built-in mapping makes up `httpMethodRestrict=GET` and reports `DONE`, and every method but `GET` was answered with 405.
 3. `logger` with `#[payload.field]` in its message is reported `DONE` and the application does not start: `No language could be found for: bean`.
 4. `vm:listener`, `vm:publish`, `vm:consume`: `seda:` endpoints without `camel-quarkus-seda` in the `pom.xml`; the application does not start.
 5. `jms:listener`, `jms:publish`, `jms:consume`: no JMS client and no connection factory in the emitted project (`connectionFactory must be specified`); a listener stops the application from starting. A topic listener is emitted as `jms:queue:`.
 6. `db:select`, `db:insert`, `db:update`, `db:delete`, `db:stored-procedure`: the SQL text (`<db:sql>`) and its parameters are not read, so the step is not migrated (it throws). No JDBC driver and no data source are in the emitted project. On 2026-11-25, with `sql:{query}?dataSource=default` in the route, `dataSource=default` stopped the application from starting; not measured again.
-7. `scheduler`: the frequency (`<fixed-frequency>`) and a `cron` strategy are not read, so the scheduler is not migrated (a `direct:` endpoint, flagged); rule `scheduler-cron` matches nothing.
+7. **Fixed** (2026-11-30, see [The schedule of a scheduler](#the-schedule-of-a-scheduler)). `scheduler`: the frequency (`<fixed-frequency>`) and a `cron` strategy were not read, so the scheduler was not migrated (a `direct:` endpoint, flagged); rule `scheduler-cron` matched nothing. The schedule is now read from the `<scheduling-strategy>`: a fixed frequency is a `timer:` endpoint with period and start delay in milliseconds, a cron expression a `quartz:` endpoint with its time zone, both `MANUAL_REVIEW` with a `TODO` (what happens when a run is still in progress at the next tick is not known to be the same). Both probes built, started and ran on schedule. Read in the mapper, not run: without any rule the built-in mapping made up `timer:scheduler?period=60000` and reported `DONE`; such a scheduler is now not migrated.
 8. `http:request`: the host and port of its `http:request-config` are not read, and rule `http-request` needs both a `url` and a `path`: neither probe is migrated (the step throws). On 2026-11-25, with the URI that was emitted then, the step failed behind an `http:listener` with `Invalid url: ... enable the bridgeEndpoint option`; not measured again.
 9. `jms:consume` is emitted as a producer step (`.to(...)`). The rules of `file:read`, `sftp:read` and `ftp:read` give a producer step as well (on 2026-11-25 `file:read` wrote instead of reading); in the probes these three are not migrated, for lack of a `directory`, a host or a port.
 10. `file:write` writes to a directory named after the file (`out/result.txt/<message id>`); the `workingDir` of a `file:config` is dropped for `file:listener` and `file:write`.
@@ -1083,7 +1242,7 @@ says so where the fix of item 1 changed what its probes show.
 13. The processors in a scope that is not migrated (`async`, `try`, `until-successful`, `first-successful`, `round-robin`, `parallel-foreach`, `batch:job`, the routes of a `scatter-gather`) are not emitted and have no row in the report.
 14. A flow without source: its first processor is taken as the source, reported as `Unknown source` and not emitted; a `set-payload` there also gets a `DONE` row.
 15. `ee:transform` as Mule 4 writes it (`ee:message` / `ee:set-payload`): the script is not found, the comment in the route does not quote it and no bean is written. Where a stub bean is written, the route does not reference it.
-16. Rules that emit nothing: `remove-variable`, `parse-template` (adds a dependency only), `first-successful`, `round-robin`, `until-successful`, `try-scope`, `batch-job`, `batch-step`, `batch-aggregator`, `scheduler-cron`.
+16. Rules that emit nothing: `remove-variable`, `parse-template` (adds a dependency only), `first-successful`, `round-robin`, `until-successful`, `try-scope`, `batch-job`, `batch-step`, `batch-aggregator`. (`scheduler-cron` was one of them until 2026-11-30.)
 17. The files in `mappings/connectors/` are not loaded.
 18. `MIGRATION_REPORT.md`: the `File` and `Flow` columns are empty and `Line` is not a line number.
 19. The core binary ignores the `llm` block of a request: the output is the same with and without it. (Read in the code, not run: the DataWeave pattern matcher is only called on the path that has an LLM provider.)
