@@ -59,13 +59,28 @@ pub enum RouteEndpoint {
         /// Why the source is not migrated, one note per line of the `TODO`.
         notes: Vec<String>,
     },
+    /// The source of a flow that is converted on an assumption: the route
+    /// consumes from `uri`, which does what the Mule source does if what
+    /// `review` says holds (a `scheduler` as a timer, if no run of the flow
+    /// is still in progress when the next one is due).
+    ///
+    /// The emitter writes the notes in a `TODO` in front of `from(...)`,
+    /// and the element is reported for manual review, never as done.
+    ToReview {
+        uri: String,
+        /// The Mule element that is the source of the flow: `scheduler`.
+        element: String,
+        /// What a person has to check before relying on the endpoint, one
+        /// note per line of the `TODO`.
+        review: Vec<String>,
+    },
 }
 
 impl RouteEndpoint {
     /// The URI the route consumes from, as it is written in `from(...)`.
     pub fn uri(&self) -> String {
         match self {
-            RouteEndpoint::Uri(uri) => uri.clone(),
+            RouteEndpoint::Uri(uri) | RouteEndpoint::ToReview { uri, .. } => uri.clone(),
             RouteEndpoint::Direct(name) => format!("direct:{name}"),
             RouteEndpoint::Unmigrated { placeholder, .. } => format!("direct:{placeholder}"),
         }

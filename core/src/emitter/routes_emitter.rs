@@ -72,8 +72,21 @@ fn generate_route_builder(class_name: &str, route: &CamelRoute) -> String {
 
     // Route definition. A source that is not migrated is a `direct:`
     // endpoint that nothing sends to: the TODO in front of it says what the
-    // source is and what is missing.
+    // source is and what is missing. A source that is converted on an
+    // assumption has a TODO that says what to check.
     let from_uri = route.source.uri();
+    if let RouteEndpoint::ToReview {
+        element, review, ..
+    } = &route.source
+    {
+        let notes: Vec<&str> = review.iter().map(String::as_str).collect();
+        push_todo(
+            &mut java,
+            "        ",
+            &format!("review the source of this flow (Mule: {element})"),
+            &notes,
+        );
+    }
     if let RouteEndpoint::Unmigrated { element, notes, .. } = &route.source {
         let stands_in = format!(
             "the route consumes from {from_uri} instead, which nothing sends to: its steps do \

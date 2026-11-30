@@ -2008,8 +2008,8 @@ async fn processor_with_an_unfilled_placeholder_fails_loudly_and_is_flagged() {
 
 /// A source whose rule names a value the element does not have: a
 /// `file:listener` without `recursive`, an `sftp:listener` (host and
-/// port are on the connection of its config), a `scheduler` (its frequency
-/// is in `<scheduling-strategy>`). The placeholder used to stay in the URI
+/// port are on the connection of its config), an `email:listener-imap`
+/// (the same). The placeholder used to stay in the URI
 /// (`from("platform-http:/orders?httpMethodRestrict={allowedMethods}")`,
 /// `from("sftp:{host}:{port}/inbox")`), reported as done: the generated
 /// smoke test did not compile (`.when().{allowedmethods}("/orders")`) and
@@ -2028,6 +2028,7 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
 <mule xmlns:http="http://www.mulesoft.org/schema/mule/http"
       xmlns:file="http://www.mulesoft.org/schema/mule/file"
       xmlns:sftp="http://www.mulesoft.org/schema/mule/sftp"
+      xmlns:email="http://www.mulesoft.org/schema/mule/email"
       xmlns="http://www.mulesoft.org/schema/mule/core">
 
     <http:listener-config name="HTTP_config">
@@ -2036,6 +2037,9 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
     <sftp:config name="SFTP_Config">
         <sftp:connection host="files.example.org" port="22" username="user" password="secret" />
     </sftp:config>
+    <email:imap-config name="Email_IMAP">
+        <email:imap-connection host="mail.example.org" port="143" user="user" password="secret" />
+    </email:imap-config>
 
     <flow name="ordersFlow">
         <file:listener directory="orders" />
@@ -2051,11 +2055,11 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
         </sftp:listener>
         <logger level="INFO" message="file" />
     </flow>
-    <flow name="nightlyFlow">
-        <scheduler>
+    <flow name="mailFlow">
+        <email:listener-imap config-ref="Email_IMAP">
             <scheduling-strategy><fixed-frequency frequency="5000" /></scheduling-strategy>
-        </scheduler>
-        <logger level="INFO" message="tick" />
+        </email:listener-imap>
+        <logger level="INFO" message="mail" />
     </flow>
     <flow name="healthFlow">
         <http:listener config-ref="HTTP_config" path="/health" allowedMethods="GET" />
@@ -2104,10 +2108,10 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
             "sftp:<host>:<port>/inbox for it, and the element has no attributes host, port:",
         ),
         (
-            "NightlyFlowRoute",
-            "direct:scheduler-nightlyFlow",
-            "scheduler",
-            "timer:scheduler?period=<frequency> for it, and the element has no attribute frequency:",
+            "MailFlowRoute",
+            "direct:email-listener-imap-mailFlow",
+            "email:listener-imap",
+            "imap://<host>:<port> for it, and the element has no attributes host, port:",
         ),
     ] {
         let java = route(class);
@@ -2177,7 +2181,7 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
     for (element, rule, count, not_migrated) in [
         ("file:listener", "file-listener", 2, 2),
         ("sftp:listener", "sftp-listener", 1, 1),
-        ("scheduler", "scheduler-fixed", 1, 1),
+        ("email:listener-imap", "email-listener", 1, 1),
         // The listener of healthFlow has every value.
         ("http:listener", "http-listener", 1, 0),
     ] {

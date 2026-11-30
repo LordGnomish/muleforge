@@ -1,12 +1,42 @@
 # Scheduler mappings: Mule Scheduler -> Camel Timer/Quartz
+#
+# A Mule 4 <scheduler> has its schedule in the one element of its
+# <scheduling-strategy>, not in attributes of its own:
+#
+#   <scheduler>
+#     <scheduling-strategy>
+#       <fixed-frequency frequency="5" startDelay="1" timeUnit="SECONDS"/>
+#     </scheduling-strategy>
+#   </scheduler>
+#
+# The rules below are those of that element, <fixed-frequency> or <cron>,
+# and the mapper applies them to the scheduler of a flow. The placeholders
+# are not the attributes as they are written, but the schedule in the form
+# a Camel endpoint takes (mapper::read_schedule):
+#
+#   {flow}          the name of the flow, as the name of the timer or of the
+#                   Quartz trigger: one for each flow
+#   {periodMillis}  frequency in milliseconds, whatever the timeUnit is
+#                   (Mule's default if it is not set: 1000)
+#   {delayMillis}   startDelay in milliseconds (Mule's default: 0)
+#   {cron}          expression, with + for the spaces between its fields
+#   {timeZone}      timeZone, as it is written
+#
+# A scheduler without exactly one such element, or with a value that cannot
+# be read (an expression, an unresolved property placeholder, ...), is not
+# migrated. One that is migrated is reported for manual review, with what
+# to check in a TODO: see "The schedule of a scheduler" in
+# docs/mapping/MATRIX.md.
 component: scheduler
 version: "1.0"
 
 mappings:
   - id: scheduler-fixed
     mule_ns: ""
-    mule_name: scheduler
-    camel_uri: "timer:scheduler?period={frequency}"
+    mule_name: fixed-frequency
+    # delay is always written: without it Camel's timer waits 1000 ms before
+    # the first event, and Mule's scheduler does not wait.
+    camel_uri: "timer:{flow}?period={periodMillis}&delay={delayMillis}"
     camel_component: timer
     maven_deps:
       - group_id: org.apache.camel.quarkus
@@ -14,9 +44,14 @@ mappings:
     notes: "Fixed-frequency scheduler maps to Camel timer"
 
   - id: scheduler-cron
-    mule_ns: scheduling-strategy
-    mule_name: cron-scheduler
-    camel_uri: "quartz:scheduler?cron={expression}"
+    mule_ns: ""
+    mule_name: cron
+    # Mule's scheduler takes Quartz cron expressions, as the quartz endpoint
+    # does. The time zone is an option of the trigger; without a timeZone
+    # the endpoint names none, like the Mule element.
+    camel_uri: "quartz:{flow}?cron={cron}"
+    camel_params:
+      trigger.timeZone: "{timeZone}"
     camel_component: quartz
     maven_deps:
       - group_id: org.apache.camel.quarkus
