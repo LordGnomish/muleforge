@@ -1,0 +1,4 @@
+# The flow runs at every even second: 5 times in 10 seconds, one more or one
+# less depending on where in a second the trigger started and the lines were
+# counted. An expression that fired every second would give 9 or more.
+10 4 6 tick of the cron probe

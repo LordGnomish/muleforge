@@ -1,0 +1,6 @@
+# The flow runs 5, 7, 9 and 11 seconds after the timer has started, and a
+# fifth time at 13 seconds if the start of the application was seen a second
+# late: 4 or 5 lines after 12 seconds. With the delay a Camel timer has by
+# itself (1000 ms) there would be 6 or 7, with its own period (1000 ms) 8 or
+# more.
+12 4 5 tick of the fixed-frequency probe
