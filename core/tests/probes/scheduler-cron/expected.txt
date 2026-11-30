@@ -1,0 +1,12 @@
+# report: element | status | rule
+`scheduler` | ManualReview | scheduler-cron
+`logger` | Done
+# routes: from(...) and TODO lines
+// TODO: review the source of this flow (Mule: scheduler)
+from("quartz:probeFlow?cron=0/2+*+*+*+*+?&trigger.timeZone=Europe/Istanbul")
+# build
+ok
+# start
+ok
+# log
+tick of the cron probe | 4 to 6 lines in 10 s -> ok

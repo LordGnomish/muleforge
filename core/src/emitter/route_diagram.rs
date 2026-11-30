@@ -98,7 +98,7 @@ fn sanitize_id(s: &str) -> String {
 /// says so, instead of showing that endpoint like a source that runs.
 fn source_label(source: &RouteEndpoint) -> String {
     match source {
-        RouteEndpoint::Uri(u) => {
+        RouteEndpoint::Uri(u) | RouteEndpoint::ToReview { uri: u, .. } => {
             let short = u.split('?').next().unwrap_or(u);
             if short.len() > 40 {
                 format!("{}...", &short[..37])

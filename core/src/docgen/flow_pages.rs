@@ -56,7 +56,8 @@ pub fn generate(ir: &CamelProject, report: &MigrationReport, docs_dir: &Path) ->
 ///
 /// For a source that is not migrated that endpoint is a `direct:` endpoint
 /// nothing sends to. The page says so, instead of listing it like the
-/// source of a flow that runs.
+/// source of a flow that runs. For a source that is converted on an
+/// assumption it says that the endpoint is to review.
 fn describe_source(source: &RouteEndpoint) -> String {
     let mut md = format!("**Source endpoint:** `{}`\n\n", source.uri());
     if let RouteEndpoint::Unmigrated { element, .. } = source {
@@ -64,6 +65,12 @@ fn describe_source(source: &RouteEndpoint) -> String {
             "**Source not migrated:** `{element}` - the route consumes from the `direct:` \
              endpoint above instead, which nothing sends to, so its steps do not run (see the \
              TODO in the route class)\n\n"
+        ));
+    }
+    if let RouteEndpoint::ToReview { element, .. } = source {
+        md.push_str(&format!(
+            "**Source to review:** `{element}` - the endpoint above is converted on an \
+             assumption (see the TODO in the route class)\n\n"
         ));
     }
     md
@@ -175,6 +182,22 @@ mod tests {
              **Source not migrated:** `sftp:listener` - the route consumes from the `direct:` \
              endpoint above instead, which nothing sends to, so its steps do not run (see the \
              TODO in the route class)\n\n"
+        );
+    }
+
+    /// A source that is converted on an assumption runs: the page shows
+    /// its endpoint, and says that it is to review.
+    #[test]
+    fn source_that_is_converted_on_an_assumption_is_described_as_to_review() {
+        assert_eq!(
+            describe_source(&RouteEndpoint::ToReview {
+                uri: "timer:nightlyFlow?period=5000&delay=0".into(),
+                element: "scheduler".into(),
+                review: vec!["why".into()],
+            }),
+            "**Source endpoint:** `timer:nightlyFlow?period=5000&delay=0`\n\n\
+             **Source to review:** `scheduler` - the endpoint above is converted on an \
+             assumption (see the TODO in the route class)\n\n"
         );
     }
 

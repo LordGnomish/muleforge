@@ -2008,8 +2008,8 @@ async fn processor_with_an_unfilled_placeholder_fails_loudly_and_is_flagged() {
 
 /// A source whose rule names a value the element does not have: a
 /// `file:listener` without `recursive`, an `sftp:listener` (host and
-/// port are on the connection of its config), a `scheduler` (its frequency
-/// is in `<scheduling-strategy>`). The placeholder used to stay in the URI
+/// port are on the connection of its config), an `email:listener-imap`
+/// (the same). The placeholder used to stay in the URI
 /// (`from("platform-http:/orders?httpMethodRestrict={allowedMethods}")`,
 /// `from("sftp:{host}:{port}/inbox")`), reported as done: the generated
 /// smoke test did not compile (`.when().{allowedmethods}("/orders")`) and
@@ -2028,6 +2028,7 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
 <mule xmlns:http="http://www.mulesoft.org/schema/mule/http"
       xmlns:file="http://www.mulesoft.org/schema/mule/file"
       xmlns:sftp="http://www.mulesoft.org/schema/mule/sftp"
+      xmlns:email="http://www.mulesoft.org/schema/mule/email"
       xmlns="http://www.mulesoft.org/schema/mule/core">
 
     <http:listener-config name="HTTP_config">
@@ -2036,6 +2037,9 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
     <sftp:config name="SFTP_Config">
         <sftp:connection host="files.example.org" port="22" username="user" password="secret" />
     </sftp:config>
+    <email:imap-config name="Email_IMAP">
+        <email:imap-connection host="mail.example.org" port="143" user="user" password="secret" />
+    </email:imap-config>
 
     <flow name="ordersFlow">
         <file:listener directory="orders" />
@@ -2051,11 +2055,11 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
         </sftp:listener>
         <logger level="INFO" message="file" />
     </flow>
-    <flow name="nightlyFlow">
-        <scheduler>
+    <flow name="mailFlow">
+        <email:listener-imap config-ref="Email_IMAP">
             <scheduling-strategy><fixed-frequency frequency="5000" /></scheduling-strategy>
-        </scheduler>
-        <logger level="INFO" message="tick" />
+        </email:listener-imap>
+        <logger level="INFO" message="mail" />
     </flow>
     <flow name="healthFlow">
         <http:listener config-ref="HTTP_config" path="/health" allowedMethods="GET" />
@@ -2104,10 +2108,10 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
             "sftp:<host>:<port>/inbox for it, and the element has no attributes host, port:",
         ),
         (
-            "NightlyFlowRoute",
-            "direct:scheduler-nightlyFlow",
-            "scheduler",
-            "timer:scheduler?period=<frequency> for it, and the element has no attribute frequency:",
+            "MailFlowRoute",
+            "direct:email-listener-imap-mailFlow",
+            "email:listener-imap",
+            "imap://<host>:<port> for it, and the element has no attributes host, port:",
         ),
     ] {
         let java = route(class);
@@ -2177,7 +2181,7 @@ async fn source_with_an_unfilled_placeholder_is_a_flagged_direct_endpoint() {
     for (element, rule, count, not_migrated) in [
         ("file:listener", "file-listener", 2, 2),
         ("sftp:listener", "sftp-listener", 1, 1),
-        ("scheduler", "scheduler-fixed", 1, 1),
+        ("email:listener-imap", "email-listener", 1, 1),
         // The listener of healthFlow has every value.
         ("http:listener", "http-listener", 1, 0),
     ] {
@@ -2337,6 +2341,408 @@ async fn http_listener_without_allowed_methods_is_an_endpoint_for_every_method()
         ),
         "{kong}"
     );
+}
+
+// ── scheduler ─────────────────────────────────────────────────────────────
+
+/// The two notes in front of every scheduler that is converted, as the
+/// route class has them: what happens when a run is still in progress at
+/// the next tick, and how many instances run the schedule. `endpoint` is
+/// `timer` or `quartz`, `concurrency` what the scheduler says about
+/// `disallowConcurrentExecution`.
+fn scheduler_todo(endpoint: &str, concurrency: &str) -> String {
+    format!(
+        "        // TODO: review the source of this flow (Mule: scheduler)\n        \
+         // - converted assuming a run of the flow has ended when the next one is due. If it \
+         has not, Mule starts the next run all the same, or skips it if \
+         disallowConcurrentExecution is true (here: {concurrency}) or under back-pressure; \
+         that the Camel {endpoint} endpoint does the same is not established, and \
+         disallowConcurrentExecution is not carried over\n        \
+         // - every instance of this application runs the schedule; in a Mule cluster or a \
+         multi-worker CloudHub deployment a scheduler runs on the primary node only\n"
+    )
+}
+
+/// A scheduler with a fixed frequency, through the whole pipeline. Its
+/// schedule is in `<scheduling-strategy><fixed-frequency .../>`; the
+/// scheduler used to be a source that is not migrated, for lack of an
+/// attribute `frequency` on `<scheduler>`.
+///
+/// It is a Camel timer with the period and the start delay of the Mule
+/// scheduler in milliseconds, the delay always written (Mule's default is
+/// 0, that of the timer 1000). It is emitted on assumptions, which a `TODO`
+/// in front of `from(...)` and the report name: never reported as done.
+#[tokio::test]
+async fn scheduler_with_a_fixed_frequency_is_a_timer_to_review() {
+    let xml = r##"<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns="http://www.mulesoft.org/schema/mule/core">
+
+    <flow name="nightlyFlow">
+        <scheduler>
+            <scheduling-strategy>
+                <fixed-frequency frequency="5000" startDelay="1000" timeUnit="MILLISECONDS"/>
+            </scheduling-strategy>
+        </scheduler>
+        <logger level="INFO" message="tick" />
+    </flow>
+    <flow name="quarterFlow">
+        <scheduler doc:name="Scheduler" doc:id="0a1b" disallowConcurrentExecution="true">
+            <scheduling-strategy>
+                <fixed-frequency frequency="15" timeUnit="SECONDS" />
+            </scheduling-strategy>
+        </scheduler>
+        <logger level="INFO" message="quarter" />
+    </flow>
+    <flow name="polledFlow">
+        <scheduler>
+            <scheduling-strategy>
+                <fixed-frequency frequency="${poll.minutes}" startDelay="${poll.wait}" timeUnit="MINUTES" />
+            </scheduling-strategy>
+        </scheduler>
+        <logger level="INFO" message="polled" />
+    </flow>
+</mule>"##;
+    // The placeholders of polledFlow are resolved from a properties file of
+    // the project, as Mule resolves them when the application starts.
+    let input = make_project(xml);
+    let resources = input.path().join("src/main/resources");
+    std::fs::create_dir_all(&resources).unwrap();
+    std::fs::write(
+        resources.join("config.properties"),
+        "poll.minutes=2\npoll.wait=1\n",
+    )
+    .unwrap();
+    let project = parser::normalize(parser::parse_project(input.path()).unwrap()).unwrap();
+    let (camel_ir, decisions) = mapper::map_project(&project, &shipped_rules(), None)
+        .await
+        .unwrap();
+    let out = TempDir::new().unwrap();
+    emitter::emit_project(&camel_ir, out.path()).unwrap();
+    let route = |class: &str| {
+        std::fs::read_to_string(
+            out.path()
+                .join(format!("src/main/java/generated/routes/{class}.java")),
+        )
+        .unwrap()
+    };
+
+    for (class, concurrency, from, flow, message) in [
+        (
+            "NightlyFlowRoute",
+            "not set",
+            "timer:nightlyFlow?period=5000&delay=1000",
+            "nightlyFlow",
+            "tick",
+        ),
+        (
+            "QuarterFlowRoute",
+            "\"true\"",
+            "timer:quarterFlow?period=15000&delay=0",
+            "quarterFlow",
+            "quarter",
+        ),
+        (
+            "PolledFlowRoute",
+            "not set",
+            "timer:polledFlow?period=120000&delay=60000",
+            "polledFlow",
+            "polled",
+        ),
+    ] {
+        let java = route(class);
+        let expected = format!(
+            "\n    public void configure() throws Exception {{\n{}        from(\"{from}\")\n            \
+             .routeId(\"{flow}\")\n            .log(LoggingLevel.INFO, \"{message}\")\n            \
+             ;\n    }}\n",
+            scheduler_todo("timer", concurrency)
+        );
+        assert!(java.contains(&expected), "expected:{expected}\nin:\n{java}");
+    }
+
+    // Never reported as done; the row says what the conversion assumes.
+    let schedulers = decisions_about(&decisions, "scheduler");
+    assert_eq!(schedulers.len(), 3, "{decisions:?}");
+    for decision in schedulers {
+        assert_eq!(decision.status, report::DecisionStatus::ManualReview);
+        assert_eq!(decision.rule_id.as_deref(), Some("scheduler-fixed"));
+        assert!(
+            decision.rationale.contains(
+                "review: converted assuming a run of the flow has ended when the next one is due"
+            ),
+            "{}",
+            decision.rationale
+        );
+    }
+
+    // The timer component is in the pom.xml, the quartz one is not.
+    let pom = std::fs::read_to_string(out.path().join("pom.xml")).unwrap();
+    assert!(
+        pom.contains("<artifactId>camel-quarkus-timer</artifactId>"),
+        "{pom}"
+    );
+    assert!(!pom.contains("camel-quarkus-quartz"), "{pom}");
+
+    // The page of the flow and the diagram show the endpoint, and the page
+    // says that it is to review.
+    let acquired = muleforge_core::git::AcquiredInput {
+        working_dir: out.path().to_path_buf(),
+        source_description: "test project".to_string(),
+        source_commit: None,
+        is_temporary: false,
+    };
+    let migration_report = report::build(&decisions, &acquired);
+    assert_eq!(migration_report.summary.total_elements, 6);
+    assert_eq!(migration_report.summary.manual_review, 3);
+    assert_eq!(migration_report.summary.done, 3);
+    docgen::flow_pages::generate(&camel_ir, &migration_report, &out.path().join("docs")).unwrap();
+    emitter::route_diagram::generate(&camel_ir, out.path()).unwrap();
+    let page = std::fs::read_to_string(out.path().join("docs/flows/nightlyflow.md")).unwrap();
+    assert!(
+        page.contains(
+            "**Source endpoint:** `timer:nightlyFlow?period=5000&delay=1000`\n\n\
+             **Source to review:** `scheduler` - "
+        ),
+        "{page}"
+    );
+    let diagram = std::fs::read_to_string(out.path().join("docs/route-diagram.md")).unwrap();
+    assert!(
+        diagram.contains("nightlyFlow__src[\"nightlyFlow\\ntimer:nightlyFlow\"]"),
+        "{diagram}"
+    );
+}
+
+/// A scheduler with a cron expression, through the whole pipeline: a Camel
+/// quartz endpoint with the expression (Mule's scheduler takes Quartz cron
+/// expressions; in the URI a `+` stands for each space) and, if the Mule
+/// element has one, the time zone on the trigger. Emitted on the same
+/// assumptions as a fixed frequency; without a `timeZone` the `TODO` also
+/// says that the time zone of the machine decides.
+#[tokio::test]
+async fn scheduler_with_a_cron_expression_is_a_quartz_endpoint_to_review() {
+    let xml = r##"<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns="http://www.mulesoft.org/schema/mule/core">
+
+    <flow name="reportFlow">
+        <scheduler>
+            <scheduling-strategy>
+                <cron expression="0 0/5 * * * ?" timeZone="Europe/Istanbul"/>
+            </scheduling-strategy>
+        </scheduler>
+        <logger level="INFO" message="report" />
+    </flow>
+    <flow name="cleanupFlow">
+        <scheduler doc:name="Scheduler" >
+            <scheduling-strategy >
+                <cron expression='0/15 * * * * ? '/>
+            </scheduling-strategy>
+        </scheduler>
+        <logger level="INFO" message="cleanup" />
+    </flow>
+</mule>"##;
+    let (out, _, decisions) = migrate_with_shipped_rules(xml).await;
+    let route = |class: &str| {
+        std::fs::read_to_string(
+            out.path()
+                .join(format!("src/main/java/generated/routes/{class}.java")),
+        )
+        .unwrap()
+    };
+
+    let report_flow = route("ReportFlowRoute");
+    let expected = format!(
+        "\n    public void configure() throws Exception {{\n{}        \
+         from(\"quartz:reportFlow?cron=0+0/5+*+*+*+?&trigger.timeZone=Europe/Istanbul\")\n            \
+         .routeId(\"reportFlow\")\n            .log(LoggingLevel.INFO, \"report\")\n            \
+         ;\n    }}\n",
+        scheduler_todo("quartz", "not set")
+    );
+    assert!(
+        report_flow.contains(&expected),
+        "expected:{expected}\nin:\n{report_flow}"
+    );
+
+    let cleanup_flow = route("CleanupFlowRoute");
+    let expected = format!(
+        "\n    public void configure() throws Exception {{\n{}        \
+         // - the cron has no timeZone: Mule reads the expression in the time zone of its \
+         machine (UTC on CloudHub), and the endpoint names none either. Check that this \
+         application runs in the same time zone, or name one on the endpoint\n        \
+         from(\"quartz:cleanupFlow?cron=0/15+*+*+*+*+?\")\n            \
+         .routeId(\"cleanupFlow\")\n            .log(LoggingLevel.INFO, \"cleanup\")\n            \
+         ;\n    }}\n",
+        scheduler_todo("quartz", "not set")
+    );
+    assert!(
+        cleanup_flow.contains(&expected),
+        "expected:{expected}\nin:\n{cleanup_flow}"
+    );
+
+    let schedulers = decisions_about(&decisions, "scheduler");
+    assert_eq!(schedulers.len(), 2, "{decisions:?}");
+    for decision in schedulers {
+        assert_eq!(decision.status, report::DecisionStatus::ManualReview);
+        assert_eq!(decision.rule_id.as_deref(), Some("scheduler-cron"));
+    }
+
+    // The quartz component is in the pom.xml, the timer one is not.
+    let pom = std::fs::read_to_string(out.path().join("pom.xml")).unwrap();
+    assert!(
+        pom.contains("<artifactId>camel-quarkus-quartz</artifactId>"),
+        "{pom}"
+    );
+    assert!(!pom.contains("camel-quarkus-timer"), "{pom}");
+}
+
+/// A scheduler whose schedule cannot be read gets none: no
+/// `<scheduling-strategy>`, an empty one, one with both a fixed frequency
+/// and a cron expression, a frequency that is an expression, a cron
+/// expression in a property that no properties file of the project has.
+/// The source is not migrated (an idle `direct:` endpoint with a `TODO`
+/// that says why), and nothing that is emitted has a timer or a quartz
+/// endpoint in it.
+#[tokio::test]
+async fn scheduler_without_a_schedule_that_can_be_read_is_not_migrated() {
+    let xml = r##"<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core">
+
+    <flow name="bareFlow">
+        <scheduler />
+        <logger level="INFO" message="bare" />
+    </flow>
+    <flow name="emptyFlow">
+        <scheduler>
+            <scheduling-strategy />
+        </scheduler>
+        <logger level="INFO" message="empty" />
+    </flow>
+    <flow name="bothFlow">
+        <scheduler>
+            <scheduling-strategy>
+                <fixed-frequency frequency="5000" />
+                <cron expression="0 0/5 * * * ?" />
+            </scheduling-strategy>
+        </scheduler>
+        <logger level="INFO" message="both" />
+    </flow>
+    <flow name="expressionFlow">
+        <scheduler>
+            <scheduling-strategy>
+                <fixed-frequency frequency="#[vars.frequency]" />
+            </scheduling-strategy>
+        </scheduler>
+        <logger level="INFO" message="expression" />
+    </flow>
+    <flow name="propertyFlow">
+        <scheduler>
+            <scheduling-strategy>
+                <cron expression="${cron.nightly}" timeZone="Europe/Istanbul" />
+            </scheduling-strategy>
+        </scheduler>
+        <logger level="INFO" message="property" />
+    </flow>
+</mule>"##;
+    let (out, camel_ir, decisions) = migrate_with_shipped_rules(xml).await;
+    assert_eq!(camel_ir.routes.len(), 5);
+
+    for (class, flow, why) in [
+        (
+            "BareFlowRoute",
+            "bareFlow",
+            "// - the element has no scheduling-strategy: no schedule is made up for it\n",
+        ),
+        (
+            "EmptyFlowRoute",
+            "emptyFlow",
+            "// - its scheduling-strategy is empty: no schedule is made up for it\n",
+        ),
+        (
+            "BothFlowRoute",
+            "bothFlow",
+            "// - its scheduling-strategy has more than one element in it (fixed-frequency, \
+             cron): no schedule is made up for it\n",
+        ),
+        (
+            "ExpressionFlowRoute",
+            "expressionFlow",
+            "// - frequency=\"#[vars.frequency]\" of its fixed-frequency is an expression or has \
+             a property placeholder that is not resolved: ",
+        ),
+        (
+            "PropertyFlowRoute",
+            "propertyFlow",
+            "// - expression=\"${cron.nightly}\" of its cron is an expression or has a property \
+             placeholder that is not resolved: ",
+        ),
+    ] {
+        let java = std::fs::read_to_string(
+            out.path()
+                .join(format!("src/main/java/generated/routes/{class}.java")),
+        )
+        .unwrap();
+        let code = code_lines(&java);
+        assert!(
+            code.contains(&format!("from(\"direct:scheduler-{flow}\")").as_str()),
+            "{java}"
+        );
+        assert_eq!(
+            code.iter().filter(|line| line.starts_with("from(")).count(),
+            1,
+            "{java}"
+        );
+        assert!(
+            java.contains(
+                "        // TODO: review the source of this flow, it is not migrated (Mule: \
+                 scheduler)\n"
+            ),
+            "{java}"
+        );
+        assert!(java.contains(why), "no {why:?} in:\n{java}");
+        assert!(
+            java.contains(&format!(
+                "        // - the route consumes from direct:scheduler-{flow} instead, which \
+                 nothing sends to: its steps do not run until from(...) is replaced with the \
+                 endpoint of the source\n"
+            )),
+            "{java}"
+        );
+    }
+
+    // No schedule anywhere in what is emitted, and no component for one.
+    for (path, content) in emitted_java(out.path()) {
+        for line in code_lines(&content) {
+            assert!(
+                !line.contains("timer:") && !line.contains("quartz:"),
+                "{line} in {path}"
+            );
+        }
+    }
+    let pom = std::fs::read_to_string(out.path().join("pom.xml")).unwrap();
+    assert!(
+        !pom.contains("camel-quarkus-timer") && !pom.contains("camel-quarkus-quartz"),
+        "{pom}"
+    );
+
+    let schedulers = decisions_about(&decisions, "scheduler");
+    assert_eq!(schedulers.len(), 5, "{decisions:?}");
+    for decision in schedulers {
+        assert_eq!(decision.status, report::DecisionStatus::ManualReview);
+        assert!(
+            decision
+                .rationale
+                .starts_with("scheduler is not migrated: "),
+            "{}",
+            decision.rationale
+        );
+        assert!(
+            decision
+                .rationale
+                .contains("The route consumes from a direct: endpoint that nothing sends to"),
+            "{}",
+            decision.rationale
+        );
+    }
 }
 
 /// A Mule application with the element of `rule` twice, without any

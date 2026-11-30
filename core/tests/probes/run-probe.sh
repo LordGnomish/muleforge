@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Run one probe: migrate its Mule application with the core binary of this
 # checkout, build the emitted project, start the application, send the
-# requests of the probe, stop the application, and compare what happened
-# with the expected.txt of the probe. See README.md in this directory.
+# requests of the probe, wait for what the probe says the application logs
+# by itself, stop the application, and compare what happened with the
+# expected.txt of the probe. See README.md in this directory.
 #
 # Usage: run-probe.sh <probe> <work-dir> [<maven-local-repository>]
 #    or: PROBE_WORK_DIR=<dir> [PROBE_MAVEN_REPO=<dir>] run-probe.sh <probe>
@@ -48,6 +49,14 @@ if [ ! -d "$probe_dir/app" ]; then
     echo "run-probe.sh: no probe $probe (no directory $probe_dir/app)" >&2
     exit 2
 fi
+# log.txt: "<seconds> <at least> <at most> <pattern>" in every line that is
+# not empty and not a comment.
+if [ -f "$probe_dir/log.txt" ] && grep -q -v -E \
+    '^[[:space:]]*(#|$)|^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]' \
+    "$probe_dir/log.txt"; then
+    echo "run-probe.sh: a line of $probe_dir/log.txt is not '<seconds> <at least> <at most> <pattern>'" >&2
+    exit 2
+fi
 
 mkdir -p "$work_root"
 work="$(cd "$work_root" && pwd)/$probe"
@@ -88,7 +97,8 @@ fi
     echo "# report: element | status | rule"
     awk -F'|' '/^\| `/ {
         for (i = 2; i <= 7; i++) gsub(/^ +| +$/, "", $i)
-        print $2 " | " $6 " | " $7
+        # An element without rule has no third field, and no blank there.
+        print $2 " | " $6 ($7 == "" ? "" : " | " $7)
     }' "$emitted/MIGRATION_REPORT.md"
     echo "# routes: from(...) and TODO lines"
     grep -h -E '^[[:space:]]*(from\(|// TODO)' \
@@ -123,12 +133,37 @@ if (cd "$emitted" && mvn "${mvn_args[@]}" package) > "$work/build.log" 2>&1; the
 
     if [ "$started" = yes ]; then
         echo "ok" >> "$result"
+        seen_started=$SECONDS
         # 4. The requests of the probe.
         if [ -f "$probe_dir/requests.txt" ]; then
             echo "# requests" >> "$result"
             java "$probes_dir/Requests.java" "http://localhost:$port" \
                 "$probe_dir/requests.txt" >> "$result" 2> "$work/requests.log" ||
                 echo "the requests could not be sent, see requests.log" >> "$result"
+        fi
+        # 5. What the application logs by itself (the flow of a scheduler
+        # has no request to send): for each line of log.txt, the lines of
+        # app.log that match the pattern are counted <seconds> after the
+        # start was seen. result.txt says whether the count is in the
+        # range, so that it is the same for every run; the count itself
+        # goes to log-counts.txt.
+        if [ -f "$probe_dir/log.txt" ]; then
+            echo "# log" >> "$result"
+            while read -r seconds at_least at_most pattern || [ -n "$seconds" ]; do
+                case "$seconds" in '' | '#'*) continue ;; esac
+                remaining=$((seconds - (SECONDS - seen_started)))
+                if [ "$remaining" -gt 0 ]; then
+                    sleep "$remaining"
+                fi
+                count="$(grep -c -E -e "$pattern" "$work/app.log" || true)"
+                outcome=failed
+                if [ "$count" -ge "$at_least" ] && [ "$count" -le "$at_most" ]; then
+                    outcome=ok
+                fi
+                echo "$pattern | $at_least to $at_most lines in $seconds s -> $outcome" >> "$result"
+                echo "$pattern | $count lines in $seconds s ($at_least to $at_most expected)" \
+                    >> "$work/log-counts.txt"
+            done < "$probe_dir/log.txt"
         fi
     else
         echo "failed" >> "$result"
@@ -138,8 +173,12 @@ else
     echo "failed" >> "$result"
 fi
 
-# 5. Compare.
+# 6. Compare.
 cat "$result"
+if [ -f "$work/log-counts.txt" ]; then
+    echo "# counted in app.log"
+    cat "$work/log-counts.txt"
+fi
 if [ ! -f "$probe_dir/expected.txt" ]; then
     echo "probe $probe: no expected.txt to compare with; the result is $result" >&2
     exit 1

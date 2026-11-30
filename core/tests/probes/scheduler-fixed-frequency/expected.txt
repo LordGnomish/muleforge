@@ -1,0 +1,12 @@
+# report: element | status | rule
+`scheduler` | ManualReview | scheduler-fixed
+`logger` | Done
+# routes: from(...) and TODO lines
+// TODO: review the source of this flow (Mule: scheduler)
+from("timer:probeFlow?period=2000&delay=5000")
+# build
+ok
+# start
+ok
+# log
+tick of the fixed-frequency probe | 4 to 5 lines in 12 s -> ok

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Probe: a scheduler with a fixed frequency. The flow runs every 2
+     seconds, the first time 5 seconds after the start. Both values are in
+     the time unit of the element, and the start delay is neither Mule's
+     default (0) nor that of a Camel timer (1000 ms). -->
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.mulesoft.org/schema/mule/core
+                          http://www.mulesoft.org/schema/mule/core/current/mule.xsd">
+
+    <flow name="probeFlow">
+        <scheduler>
+            <scheduling-strategy>
+                <fixed-frequency frequency="2" startDelay="5" timeUnit="SECONDS"/>
+            </scheduling-strategy>
+        </scheduler>
+        <logger level="INFO" message="tick of the fixed-frequency probe"/>
+    </flow>
+
+</mule>

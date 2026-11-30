@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Probe: a scheduler with a cron expression and a time zone. The flow
+     runs at every even second. -->
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.mulesoft.org/schema/mule/core
+                          http://www.mulesoft.org/schema/mule/core/current/mule.xsd">
+
+    <flow name="probeFlow">
+        <scheduler>
+            <scheduling-strategy>
+                <cron expression="0/2 * * * * ?" timeZone="Europe/Istanbul"/>
+            </scheduling-strategy>
+        </scheduler>
+        <logger level="INFO" message="tick of the cron probe"/>
+    </flow>
+
+</mule>
