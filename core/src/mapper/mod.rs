@@ -4505,4 +4505,512 @@ mappings:
             );
         }
     }
+
+    // ── scheduler ───────────────────────────────────────────────────────
+
+    /// `<scheduler>` with `strategy` in its `<scheduling-strategy>`, as
+    /// Mule 4 writes a scheduler.
+    fn scheduler(attrs: &[(&str, &str)], strategy: Vec<MuleElement>) -> MuleElement {
+        let mut scheduling_strategy = elem("", "scheduling-strategy", &[]);
+        scheduling_strategy.children = strategy;
+        let mut scheduler = elem("", "scheduler", attrs);
+        scheduler.children = vec![scheduling_strategy];
+        scheduler
+    }
+
+    fn fixed_frequency(attrs: &[(&str, &str)]) -> MuleElement {
+        scheduler(&[], vec![elem("", "fixed-frequency", attrs)])
+    }
+
+    fn cron(attrs: &[(&str, &str)]) -> MuleElement {
+        scheduler(&[], vec![elem("", "cron", attrs)])
+    }
+
+    /// An application with one flow per `(name, source)`, the source in
+    /// front of a logger, mapped with `rules`.
+    async fn map_scheduled(
+        flows: Vec<(&str, MuleElement)>,
+        rules: &[Rule],
+    ) -> (CamelProject, Vec<MappingDecision>) {
+        let project = MuleProject {
+            name: "jobs".into(),
+            flows: flows
+                .into_iter()
+                .map(|(name, source)| flow(name, false, vec![source, logger("tick")]))
+                .collect(),
+            configs: vec![],
+            properties: Default::default(),
+            globals: vec![],
+        };
+        map_project(&project, rules, None).await.unwrap()
+    }
+
+    /// For a flow `nightlyFlow` with `source`: the source of its route, the
+    /// decision about the scheduler and the artifact ids of the
+    /// dependencies of the project.
+    async fn map_scheduler_flow(
+        source: MuleElement,
+        rules: &[Rule],
+    ) -> (RouteEndpoint, MappingDecision, Vec<String>) {
+        let (camel, decisions) = map_scheduled(vec![("nightlyFlow", source)], rules).await;
+        let about: Vec<&MappingDecision> = decisions
+            .iter()
+            .filter(|d| d.mule_element == "scheduler")
+            .collect();
+        assert_eq!(about.len(), 1, "{decisions:?}");
+        (
+            camel.routes[0].source.clone(),
+            about[0].clone(),
+            camel
+                .maven_dependencies
+                .iter()
+                .map(|d| d.artifact_id.clone())
+                .collect(),
+        )
+    }
+
+    /// The schedule of a Mule 4 scheduler is in the element in its
+    /// `<scheduling-strategy>`, not in attributes of `<scheduler>`. A fixed
+    /// frequency is a Camel timer with the same period and the same start
+    /// delay, both in milliseconds whatever the `timeUnit` is. The delay is
+    /// always written: without `startDelay` Mule waits 0, Camel's timer
+    /// 1000 ms. `frequency` (1000) and `timeUnit` (MILLISECONDS) have
+    /// documented defaults too.
+    #[tokio::test]
+    async fn scheduler_with_a_fixed_frequency_is_a_timer_with_its_period_and_start_delay() {
+        let rules = shipped_rules();
+        for (attrs, uri) in [
+            (
+                vec![
+                    ("frequency", "5000"),
+                    ("startDelay", "1000"),
+                    ("timeUnit", "MILLISECONDS"),
+                ],
+                "timer:nightlyFlow?period=5000&delay=1000",
+            ),
+            (
+                vec![("frequency", "5000")],
+                "timer:nightlyFlow?period=5000&delay=0",
+            ),
+            (
+                vec![("frequency", "15"), ("timeUnit", "SECONDS")],
+                "timer:nightlyFlow?period=15000&delay=0",
+            ),
+            (
+                vec![
+                    ("frequency", "10"),
+                    ("timeUnit", "SECONDS"),
+                    ("startDelay", "10"),
+                ],
+                "timer:nightlyFlow?period=10000&delay=10000",
+            ),
+            (
+                vec![
+                    ("frequency", "2"),
+                    ("startDelay", "1"),
+                    ("timeUnit", "MINUTES"),
+                ],
+                "timer:nightlyFlow?period=120000&delay=60000",
+            ),
+            (
+                vec![("frequency", "1"), ("timeUnit", "HOURS")],
+                "timer:nightlyFlow?period=3600000&delay=0",
+            ),
+            (
+                vec![
+                    ("frequency", "1"),
+                    ("startDelay", "2"),
+                    ("timeUnit", "DAYS"),
+                ],
+                "timer:nightlyFlow?period=86400000&delay=172800000",
+            ),
+            // The documented defaults: 1000, in the time unit.
+            (vec![], "timer:nightlyFlow?period=1000&delay=0"),
+            (
+                vec![("timeUnit", "SECONDS")],
+                "timer:nightlyFlow?period=1000000&delay=0",
+            ),
+        ] {
+            let (source, decision, deps) =
+                map_scheduler_flow(fixed_frequency(&attrs), &rules).await;
+            assert_eq!(source.uri(), uri, "{attrs:?}");
+            assert!(
+                !matches!(source, RouteEndpoint::Unmigrated { .. }),
+                "{attrs:?}: {source:?}"
+            );
+            assert_eq!(decision.rule_id.as_deref(), Some("scheduler-fixed"));
+            assert!(deps.iter().any(|d| d == "camel-quarkus-timer"), "{deps:?}");
+            assert!(
+                !deps.iter().any(|d| d == "camel-quarkus-quartz"),
+                "{deps:?}"
+            );
+        }
+    }
+
+    /// A cron strategy is a Camel quartz endpoint: Mule's scheduler takes
+    /// Quartz cron expressions, and so does the endpoint, with `+` for the
+    /// spaces between the fields. The time zone goes on the trigger; an
+    /// expression without one names none.
+    #[tokio::test]
+    async fn scheduler_with_a_cron_expression_is_a_quartz_endpoint_with_its_time_zone() {
+        let rules = shipped_rules();
+        for (attrs, uri, names_a_time_zone) in [
+            (
+                vec![
+                    ("expression", "0 0/5 * * * ?"),
+                    ("timeZone", "Europe/Istanbul"),
+                ],
+                "quartz:nightlyFlow?cron=0+0/5+*+*+*+?&trigger.timeZone=Europe/Istanbul",
+                true,
+            ),
+            (
+                vec![
+                    ("expression", "0 15 10 ? * MON-FRI 2027"),
+                    ("timeZone", "America/Argentina/Buenos_Aires"),
+                ],
+                "quartz:nightlyFlow?cron=0+15+10+?+*+MON-FRI+2027\
+                 &trigger.timeZone=America/Argentina/Buenos_Aires",
+                true,
+            ),
+            // As the example in Mule's documentation writes it, with a
+            // space behind the last field.
+            (
+                vec![("expression", "0/15 * * * * ? ")],
+                "quartz:nightlyFlow?cron=0/15+*+*+*+*+?",
+                false,
+            ),
+            (
+                vec![("expression", "1 1 1 1,7 * ?")],
+                "quartz:nightlyFlow?cron=1+1+1+1,7+*+?",
+                false,
+            ),
+        ] {
+            let (source, decision, deps) = map_scheduler_flow(cron(&attrs), &rules).await;
+            assert_eq!(source.uri(), uri, "{attrs:?}");
+            assert!(
+                !matches!(source, RouteEndpoint::Unmigrated { .. }),
+                "{attrs:?}: {source:?}"
+            );
+            assert_eq!(decision.rule_id.as_deref(), Some("scheduler-cron"));
+            assert!(deps.iter().any(|d| d == "camel-quarkus-quartz"), "{deps:?}");
+            assert!(!deps.iter().any(|d| d == "camel-quarkus-timer"), "{deps:?}");
+            // Without a time zone the expression is read in the time zone
+            // of the machine: that has to be checked, and the report says so.
+            assert_eq!(
+                !decision.rationale.contains("the cron has no timeZone"),
+                names_a_time_zone,
+                "{}",
+                decision.rationale
+            );
+        }
+    }
+
+    /// A scheduler is never reported as done. What happens when a run is
+    /// still in progress at the next tick is not known to be the same
+    /// (Mule starts the next run all the same, or skips it with
+    /// `disallowConcurrentExecution`, which is not carried over), and every
+    /// instance of the application runs the schedule, where a Mule cluster
+    /// runs it on one node. The conversion says what it assumes.
+    #[tokio::test]
+    async fn scheduler_is_converted_on_assumptions_that_the_report_names() {
+        let rules = shipped_rules();
+        for (source, endpoint, concurrency) in [
+            (
+                fixed_frequency(&[("frequency", "5000")]),
+                "the Camel timer endpoint",
+                "(here: not set)",
+            ),
+            (
+                cron(&[
+                    ("expression", "0 0 12 * * ?"),
+                    ("timeZone", "America/Los_Angeles"),
+                ]),
+                "the Camel quartz endpoint",
+                "(here: not set)",
+            ),
+            (
+                scheduler(
+                    &[("disallowConcurrentExecution", "true")],
+                    vec![elem("", "fixed-frequency", &[("frequency", "10")])],
+                ),
+                "the Camel timer endpoint",
+                "(here: \"true\")",
+            ),
+        ] {
+            let (_, decision, _) = map_scheduler_flow(source, &rules).await;
+            assert_eq!(decision.status, DecisionStatus::ManualReview);
+            for assumption in [
+                "converted assuming a run of the flow has ended when the next one is due",
+                endpoint,
+                concurrency,
+                "disallowConcurrentExecution is not carried over",
+                "every instance of this application runs the schedule",
+            ] {
+                assert!(
+                    decision.rationale.contains(assumption),
+                    "no {assumption:?} in: {}",
+                    decision.rationale
+                );
+            }
+        }
+
+        // An attribute that is not read is named. What Studio adds
+        // (doc:name, doc:id) is not one.
+        let (source, decision, _) = map_scheduler_flow(
+            scheduler(
+                &[("doc:name", "Scheduler"), ("someOption", "x")],
+                vec![elem(
+                    "",
+                    "fixed-frequency",
+                    &[("frequency", "10"), ("jitter", "3"), ("doc:id", "0a1b")],
+                )],
+            ),
+            &rules,
+        )
+        .await;
+        assert_eq!(source.uri(), "timer:nightlyFlow?period=10&delay=0");
+        assert_eq!(decision.status, DecisionStatus::ManualReview);
+        assert!(
+            decision
+                .rationale
+                .contains("not carried over: someOption of scheduler, jitter of fixed-frequency"),
+            "{}",
+            decision.rationale
+        );
+        assert!(
+            !decision.rationale.contains("doc:"),
+            "{}",
+            decision.rationale
+        );
+    }
+
+    /// The scheduler of flow `nightlyFlow` is not migrated, for the reason
+    /// `why`: the route consumes from the idle `direct:` endpoint of a
+    /// source that is not migrated, the report says why, and no timer or
+    /// quartz endpoint, and no dependency for one, is in the project.
+    async fn assert_scheduler_is_not_migrated(source: MuleElement, rules: &[Rule], why: &str) {
+        let (source, decision, deps) = map_scheduler_flow(source, rules).await;
+        assert!(
+            matches!(&source, RouteEndpoint::Unmigrated { element, notes, .. }
+                if element == "scheduler" && notes.iter().any(|note| note.contains(why))),
+            "{why}: {source:?}"
+        );
+        assert_eq!(source.uri(), "direct:scheduler-nightlyFlow");
+        assert_eq!(decision.status, DecisionStatus::ManualReview);
+        let rationale = &decision.rationale;
+        assert!(
+            rationale.starts_with("scheduler is not migrated: "),
+            "{rationale}"
+        );
+        assert!(rationale.contains(why), "{why}: {rationale}");
+        assert!(
+            rationale.contains("consumes from a direct: endpoint that nothing sends to"),
+            "{rationale}"
+        );
+        assert!(
+            !deps
+                .iter()
+                .any(|d| d == "camel-quarkus-timer" || d == "camel-quarkus-quartz"),
+            "{why}: {deps:?}"
+        );
+    }
+
+    /// A scheduler without exactly one `<scheduling-strategy>` with exactly
+    /// one `<fixed-frequency>` or `<cron>` in it has no schedule that is
+    /// read, and none is made up for it: not the 60000 ms the built-in
+    /// mapping used to take, and not the defaults of a strategy that is not
+    /// there.
+    #[tokio::test]
+    async fn scheduler_without_exactly_one_strategy_gets_no_made_up_schedule() {
+        let rules = shipped_rules();
+        let frequency = || elem("", "fixed-frequency", &[("frequency", "5000")]);
+        let mut two_strategies = scheduler(&[], vec![frequency()]);
+        two_strategies
+            .children
+            .push(two_strategies.children[0].clone());
+        for (source, why) in [
+            (
+                elem("", "scheduler", &[]),
+                "the element has no scheduling-strategy:",
+            ),
+            (
+                two_strategies,
+                "the element has more in it than one scheduling-strategy \
+                 (scheduling-strategy, scheduling-strategy):",
+            ),
+            (scheduler(&[], vec![]), "its scheduling-strategy is empty:"),
+            (
+                scheduler(
+                    &[],
+                    vec![
+                        frequency(),
+                        elem("", "cron", &[("expression", "0 0 12 * * ?")]),
+                    ],
+                ),
+                "its scheduling-strategy has more than one element in it \
+                 (fixed-frequency, cron):",
+            ),
+            (
+                scheduler(&[], vec![frequency(), frequency()]),
+                "its scheduling-strategy has more than one element in it \
+                 (fixed-frequency, fixed-frequency):",
+            ),
+            (
+                scheduler(
+                    &[],
+                    vec![elem("acme", "calendar", &[("frequency", "5000")])],
+                ),
+                "its scheduling-strategy is a acme:calendar, and only a fixed-frequency or a \
+                 cron is read:",
+            ),
+        ] {
+            assert_scheduler_is_not_migrated(source, &rules, why).await;
+        }
+
+        // Without the rule that names the endpoint there is no endpoint.
+        assert_scheduler_is_not_migrated(
+            fixed_frequency(&[("frequency", "5000")]),
+            &[],
+            "no mapping rule with a camel_uri is loaded for fixed-frequency",
+        )
+        .await;
+    }
+
+    /// A value the schedule cannot be read from is not replaced by a
+    /// default, and not passed on as it is: an expression, a property
+    /// placeholder that no properties file of the project resolves, a
+    /// frequency that is not a whole number greater than 0, a time unit or
+    /// a character that is not known.
+    #[tokio::test]
+    async fn scheduler_with_a_value_that_cannot_be_read_is_not_migrated() {
+        let rules = shipped_rules();
+        let not_literal = "is an expression or has a property placeholder that is not resolved";
+        let not_a_frequency = "of its fixed-frequency is not a whole number greater than 0";
+        for (attrs, why) in [
+            (
+                vec![("frequency", "#[vars.frequency]")],
+                format!("frequency=\"#[vars.frequency]\" of its fixed-frequency {not_literal}"),
+            ),
+            (
+                vec![("frequency", "${poll.frequency}")],
+                format!("frequency=\"${{poll.frequency}}\" of its fixed-frequency {not_literal}"),
+            ),
+            (
+                vec![("frequency", "0")],
+                format!("frequency=\"0\" {not_a_frequency}"),
+            ),
+            (
+                vec![("frequency", "-5")],
+                format!("frequency=\"-5\" {not_a_frequency}"),
+            ),
+            (
+                vec![("frequency", "1.5")],
+                format!("frequency=\"1.5\" {not_a_frequency}"),
+            ),
+            (
+                vec![("frequency", "")],
+                format!("frequency=\"\" {not_a_frequency}"),
+            ),
+            (
+                vec![("frequency", "5000"), ("startDelay", "-1")],
+                "startDelay=\"-1\" of its fixed-frequency is not a whole number of 0 or more"
+                    .to_string(),
+            ),
+            (
+                vec![("frequency", "5000"), ("startDelay", "${start.delay}")],
+                format!("startDelay=\"${{start.delay}}\" of its fixed-frequency {not_literal}"),
+            ),
+            (
+                vec![("frequency", "2"), ("timeUnit", "FORTNIGHTS")],
+                "timeUnit=\"FORTNIGHTS\" of its fixed-frequency is not MILLISECONDS, SECONDS, \
+                 MINUTES, HOURS or DAYS"
+                    .to_string(),
+            ),
+            (
+                vec![("frequency", "2"), ("timeUnit", "${poll.unit}")],
+                format!("timeUnit=\"${{poll.unit}}\" of its fixed-frequency {not_literal}"),
+            ),
+            (
+                vec![("frequency", "9223372036854775807"), ("timeUnit", "DAYS")],
+                "frequency=\"9223372036854775807\" of its fixed-frequency is too large in \
+                 milliseconds"
+                    .to_string(),
+            ),
+        ] {
+            assert_scheduler_is_not_migrated(fixed_frequency(&attrs), &rules, &why).await;
+        }
+
+        let not_written = "how to write it in an endpoint URI is not established";
+        for (attrs, why) in [
+            (vec![], "its cron has no expression:".to_string()),
+            (
+                vec![("expression", "  ")],
+                "its cron has no expression:".to_string(),
+            ),
+            (
+                vec![("expression", "${cron.nightly}")],
+                format!("expression=\"${{cron.nightly}}\" of its cron {not_literal}"),
+            ),
+            (
+                vec![("expression", "#[vars.cron]")],
+                format!("expression=\"#[vars.cron]\" of its cron {not_literal}"),
+            ),
+            (
+                vec![("expression", "0 15 10 ? * 6#3")],
+                format!(
+                    "expression=\"0 15 10 ? * 6#3\" of its cron has a character (#) other than \
+                     letters, digits, spaces and * ? , / -: {not_written}"
+                ),
+            ),
+            (
+                vec![("expression", "0 0 12 * * ?"), ("timeZone", "GMT+3")],
+                format!(
+                    "timeZone=\"GMT+3\" of its cron is empty or has a character other than \
+                     letters, digits and / _ -: {not_written}"
+                ),
+            ),
+            (
+                vec![("expression", "0 0 12 * * ?"), ("timeZone", "")],
+                "timeZone=\"\" of its cron is empty or has a character other than".to_string(),
+            ),
+            (
+                vec![("expression", "0 0 12 * * ?"), ("timeZone", "${job.zone}")],
+                format!("timeZone=\"${{job.zone}}\" of its cron {not_literal}"),
+            ),
+        ] {
+            assert_scheduler_is_not_migrated(cron(&attrs), &rules, &why).await;
+        }
+    }
+
+    /// Every flow has a timer, or a trigger, of its own, named after the
+    /// flow: the timer endpoints with one name share one timer and its
+    /// thread, and the name of a Quartz trigger has to be unique. Names
+    /// that are the same once they are made safe for a URI get a number.
+    #[tokio::test]
+    async fn every_scheduler_flow_has_a_timer_or_a_trigger_of_its_own() {
+        let every_five_seconds = || fixed_frequency(&[("frequency", "5000")]);
+        let at_noon = || cron(&[("expression", "0 0 12 * * ?"), ("timeZone", "UTC")]);
+        let (camel, _) = map_scheduled(
+            vec![
+                ("ordersFlow", every_five_seconds()),
+                ("pricesFlow", every_five_seconds()),
+                ("sync orders", at_noon()),
+                ("sync-orders", at_noon()),
+                ("sync:orders", every_five_seconds()),
+            ],
+            &shipped_rules(),
+        )
+        .await;
+        let consumed: Vec<String> = camel.routes.iter().map(|r| r.source.uri()).collect();
+        assert_eq!(
+            consumed,
+            [
+                "timer:ordersFlow?period=5000&delay=0",
+                "timer:pricesFlow?period=5000&delay=0",
+                "quartz:sync-orders?cron=0+0+12+*+*+?&trigger.timeZone=UTC",
+                "quartz:sync-orders-2?cron=0+0+12+*+*+?&trigger.timeZone=UTC",
+                "timer:sync-orders-3?period=5000&delay=0",
+            ]
+        );
+    }
 }
