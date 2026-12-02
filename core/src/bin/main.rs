@@ -102,10 +102,7 @@ fn main() {
                                 "skipped": report.summary.skipped,
                                 "total_elements": report.summary.total_elements,
                             },
-                            "flow_count": report.decisions.iter()
-                                .filter_map(|d| d.flow_name.as_ref())
-                                .collect::<std::collections::HashSet<_>>()
-                                .len(),
+                            "flow_count": report.flow_count,
                         });
                         println!("{}", serde_json::to_string(&result).unwrap());
                     }

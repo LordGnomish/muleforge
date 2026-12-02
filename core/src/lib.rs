@@ -84,7 +84,9 @@ pub async fn migrate(cfg: &MigrationConfig) -> Result<report::MigrationReport> {
 
     // 2. Parse + normalize.
     let mule_project = parser::parse_project(&acquired.working_dir)?;
-    tracing::info!("parsed {} flow(s)", mule_project.flows.len());
+    // Counted before a sub-flow is inlined: the number `analyze` gives.
+    let flow_count = mule_project.flows.len();
+    tracing::info!("parsed {} flow(s)", flow_count);
     let normalized = parser::normalize(mule_project)?;
 
     // 3. Load mapping rules.
@@ -149,7 +151,10 @@ pub async fn migrate(cfg: &MigrationConfig) -> Result<report::MigrationReport> {
     }
 
     // 6. Build report (used both for MIGRATION_REPORT.md and as docgen input).
-    let report = report::build(&decisions, &acquired);
+    let report = report::MigrationReport {
+        flow_count: Some(flow_count),
+        ..report::build(&decisions, &acquired)
+    };
     report::write(&report, &cfg.output_dir.join("MIGRATION_REPORT.md"))?;
 
     // 7. Docgen — README, CONTRIBUTING, per-flow docs, runbooks, etc.

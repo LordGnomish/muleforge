@@ -14,6 +14,11 @@ use crate::Result;
 pub struct MigrationReport {
     pub source_description: String,
     pub source_commit: Option<String>,
+    /// The flows of the Mule application, its `<flow>` and `<sub-flow>`
+    /// elements as the parser read them. `migrate` sets it; it is `None` in
+    /// a report that [`build`] made from the decisions alone, which cannot
+    /// give it: no decision names its flow.
+    pub flow_count: Option<usize>,
     pub decisions: Vec<MappingDecision>,
     pub summary: ReportSummary,
 }
@@ -61,6 +66,7 @@ pub fn build(decisions: &[MappingDecision], acquired: &AcquiredInput) -> Migrati
     MigrationReport {
         source_description: acquired.source_description.clone(),
         source_commit: acquired.source_commit.clone(),
+        flow_count: None,
         decisions: decisions.to_vec(),
         summary,
     }

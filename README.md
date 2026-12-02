@@ -165,7 +165,7 @@ An `ee:transform` is not converted: the route gets a comment, the element is fla
 
 ### The migration report
 
-`MIGRATION_REPORT.md` has a row for every element that was mapped: `Done` or `ManualReview`, the rule id and a rationale. As measured: its `File` and `Flow` columns are empty and its `Line` column is not a line number; the processors inside a scope that is not migrated (`try`, `async`, `batch:job`, ...) have no row; no probe produced a `Skipped` row; and `Done` does not mean that the element works (16 of the 30 probes with a `DONE` class are in one of the two defect classes).
+`MIGRATION_REPORT.md` has a row for every element that was mapped: `Done` or `ManualReview`, the rule id and a rationale. As measured: its `File` and `Flow` columns are empty and its `Line` column is not a line number; the processors inside a scope that is not migrated (`try`, `async`, `batch:job`, ...) have no row; no probe produced a `Skipped` row; and `Done` does not mean that the element works (16 of the 31 probes with a `DONE` class are in one of the two defect classes).
 
 ### Not measured
 
