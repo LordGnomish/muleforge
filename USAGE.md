@@ -251,7 +251,7 @@ mappings:
 
 Custom rules take priority over built-in mappings.
 
-`{attr}` in `camel_uri` is replaced with the Mule element's attribute of that name. If the element does not have that attribute, `{attr}` stays in the URI as written and the element is still reported as done, so only use attributes the element always carries. Optional endpoint options go in `camel_params`; they are appended to the URI as a query string in the order written:
+`{attr}` in `camel_uri` is replaced with the Mule element's attribute of that name. Every placeholder of `camel_uri` is needed, those in its query string included: if the element does not have that attribute (or has it blank), the element is not migrated. No endpoint is emitted with `{attr}` in it and no value is made up; a processor becomes a step that throws, a source a `direct:` endpoint that nothing sends to, and the element is reported as `MANUAL_REVIEW` with the rule and the missing attributes named. So only use attributes the element always carries. Optional endpoint options go in `camel_params`; they are appended to the URI as a query string in the order written:
 
 ```yaml
     camel_uri: "kafka:{topic}"
