@@ -540,6 +540,80 @@ async fn report_writes_markdown_file() {
     );
 }
 
+// ── The core binary: its answer to a request ──────────────────────────────
+
+/// Send `request` to the core binary on its standard input, as the CLI does,
+/// and return its answer: the last line on its standard output (the `git`
+/// commands that commit an emitted project write there before it).
+fn ask_core_binary(request: serde_json::Value) -> serde_json::Value {
+    use std::process::{Command, Stdio};
+
+    // The commit of the emitted project is not to depend on the git
+    // configuration of the machine (a signing key, a hook, a template).
+    let no_git_config = tempfile::NamedTempFile::new().unwrap();
+    let mut core = Command::new(env!("CARGO_BIN_EXE_muleforge-core"))
+        .env("GIT_CONFIG_GLOBAL", no_git_config.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    core.stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    let output = core.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "muleforge-core failed on {request}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let answer = stdout.lines().last().unwrap_or_default();
+    serde_json::from_str(answer)
+        .unwrap_or_else(|e| panic!("the answer to {request} is not JSON ({e}): {answer}"))
+}
+
+/// `migrate` answers with the number of flows of the application, the number
+/// `analyze` gives for it: its `<flow>` and `<sub-flow>` elements, a sub-flow
+/// that is inlined into the one flow that calls it included.
+#[test]
+fn core_binary_counts_the_flows_of_the_application_it_migrates() {
+    let one_flow = r##"<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns="http://www.mulesoft.org/schema/mule/core">
+    <flow name="helloFlow">
+        <http:listener path="/hello" allowedMethods="GET" />
+        <set-payload value="Hello" />
+    </flow>
+</mule>"##;
+    let mappings = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mappings");
+
+    // COMPLEX_XML: five flows and a sub-flow.
+    for (xml, flows) in [(one_flow, 1), (COMPLEX_XML, 6)] {
+        let input = make_project(xml);
+        let output = TempDir::new().unwrap();
+
+        let analyzed = ask_core_binary(serde_json::json!({
+            "method": "analyze",
+            "params": { "input_path": input.path() },
+        }));
+        assert_eq!(analyzed["flow_count"], flows, "analyze: {analyzed}");
+
+        let migrated = ask_core_binary(serde_json::json!({
+            "method": "migrate",
+            "params": {
+                "input_path": input.path(),
+                "output_path": output.path(),
+                "mappings_dir": mappings,
+            },
+        }));
+        assert_eq!(migrated["flow_count"], flows, "migrate: {migrated}");
+    }
+}
+
 // ── Smoke: simple HTTP flow end-to-end ────────────────────────────────────
 
 #[tokio::test]
