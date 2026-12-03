@@ -614,6 +614,69 @@ fn core_binary_counts_the_flows_of_the_application_it_migrates() {
     }
 }
 
+/// What the CLI depends on in an answer: its keys, their nesting, the type of
+/// each value, and the value itself where it is a count.
+fn contract_of(answer: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match answer {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), contract_of(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(contract_of).collect()),
+        Value::Number(count) if count.is_u64() => answer.clone(),
+        Value::Number(_) => "<number>".into(),
+        Value::String(_) => "<string>".into(),
+        Value::Bool(_) => "<boolean>".into(),
+        Value::Null => "<null>".into(),
+    }
+}
+
+/// The answers to `analyze` and to `migrate` are a contract with the CLI,
+/// which reads the numbers it prints from them by name. One answer per method
+/// is recorded in `tests/fixtures/answers/`, with the application it was
+/// given for (`input`, relative to the repository); the tests of the CLI
+/// (`cli/src/core/answers.test.ts`) read the same files.
+///
+/// `total_elements` is one name for two numbers: in `analyze` the top-level
+/// elements of the flows (the source included, nested elements not), in
+/// `migrate` (`summary.total_elements`) the elements of the migration report.
+#[test]
+fn core_binary_answers_as_recorded_for_the_cli() {
+    let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+
+    for method in ["analyze", "migrate"] {
+        let file = format!("core/tests/fixtures/answers/{method}.json");
+        let recorded: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(repository.join(&file)).unwrap())
+                .unwrap_or_else(|e| panic!("{file} is not JSON: {e}"));
+        let input = recorded["input"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{file} names no input"));
+        let output = TempDir::new().unwrap();
+
+        let answer = ask_core_binary(serde_json::json!({
+            "method": method,
+            "params": {
+                "input_path": repository.join(input),
+                "output_path": output.path(),
+                "mappings_dir": repository.join("mappings"),
+            },
+        }));
+
+        assert_eq!(
+            contract_of(&answer),
+            contract_of(&recorded["answer"]),
+            "`{method}` on {input} no longer answers as recorded in {file}. \
+             If the change is meant, record the new answer there and run the \
+             tests of the CLI (cd cli && npm test), which read the same file. \
+             The answer now: {answer}"
+        );
+    }
+}
+
 // ── Smoke: simple HTTP flow end-to-end ────────────────────────────────────
 
 #[tokio::test]

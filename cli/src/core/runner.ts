@@ -1,10 +1,15 @@
 /**
  * Spawns the Rust core binary and invokes migration via JSON-RPC over stdio.
  *
- * Protocol:
+ * Protocol: one request on stdin, one answer as the last line on stdout.
+ *   → { method: "analyze", params: { ... } }
+ *   ← { flow_count: 5, total_elements: 13, config_count: 1, property_count: 3 }
  *   → { method: "migrate", params: { ... } }
- *   ← { event: "progress", stage: "parse", done: 3, total: 12 }
- *   ← { event: "done", summary: { done: 42, manualReview: 3, skipped: 0 } }
+ *   ← { flow_count: 5, summary: { done: 15, manual_review: 4, skipped: 0, total_elements: 19 } }
+ *
+ * A real answer per method is recorded in core/tests/fixtures/answers/. A
+ * test of the core holds the binary to those files and answers.test.ts holds
+ * this module to them, so the two sides cannot drift apart unnoticed.
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
@@ -20,12 +25,92 @@ export interface RunInput {
   flags: Record<string, unknown>;
 }
 
-export interface RunResult {
+/** The answer to `analyze`: the application was read and nothing was written. */
+export interface AnalyzeResult {
+  kind: "analyze";
+  flowCount: number;
+  /** `total_elements`: the top-level elements of the flows, nested ones not counted. */
+  totalElements: number;
+}
+
+/** The answer to `migrate`. */
+export interface MigrateResult {
+  kind: "migrate";
+  flowCount: number;
+  /**
+   * `summary.total_elements`: the elements of the migration report, which is
+   * done + manualReview + skipped. The binary uses the name `total_elements`
+   * for this and for the different number `analyze` gives.
+   */
+  totalElements: number;
   done: number;
   manualReview: number;
   skipped: number;
-  flowCount?: number;
-  totalElements?: number;
+}
+
+export type RunResult = AnalyzeResult | MigrateResult;
+
+type Method = RunResult["kind"];
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+/** Read one line of the binary's stdout as its answer to `method`, if it is one. */
+function asAnswer(method: Method, line: string): RunResult | undefined {
+  let answer: unknown;
+  try {
+    answer = JSON.parse(line);
+  } catch {
+    return undefined; // not JSON: output of git, or a log line
+  }
+  if (!isObject(answer) || !isCount(answer.flow_count)) return undefined;
+  const flowCount = answer.flow_count;
+
+  if (method === "analyze") {
+    if (!isCount(answer.total_elements)) return undefined;
+    return { kind: "analyze", flowCount, totalElements: answer.total_elements };
+  }
+
+  const summary = answer.summary;
+  if (
+    !isObject(summary) ||
+    !isCount(summary.total_elements) ||
+    !isCount(summary.done) ||
+    !isCount(summary.manual_review) ||
+    !isCount(summary.skipped)
+  ) {
+    return undefined;
+  }
+  return {
+    kind: "migrate",
+    flowCount,
+    totalElements: summary.total_elements,
+    done: summary.done,
+    manualReview: summary.manual_review,
+    skipped: summary.skipped,
+  };
+}
+
+/**
+ * The answer of the binary to `method`: the last line of its stdout that
+ * carries the numbers of that method. Without one there is nothing to report,
+ * and that is an error, not a result of zeros.
+ */
+export function readAnswer(method: Method, stdout: string): RunResult {
+  const lines = stdout.trim().split("\n").filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const answer = asAnswer(method, lines[i]);
+    if (answer) return answer;
+  }
+  throw new Error(
+    `muleforge-core did not answer \`${method}\` with the numbers the CLI reads.\n` +
+      `Its last line was: ${lines.at(-1) ?? "(nothing)"}`,
+  );
 }
 
 /**
@@ -53,6 +138,10 @@ function findCoreBinary(): string {
   return "muleforge-core";
 }
 
+export function runCore(
+  input: RunInput & { flags: { dryRun: true } },
+): Promise<AnalyzeResult>;
+export function runCore(input: RunInput): Promise<RunResult>;
 export async function runCore(input: RunInput): Promise<RunResult> {
   // For MVP-0, we call the Rust library directly via a simple stdin/stdout protocol.
   // The Rust binary reads a JSON config from stdin, runs the migration, and writes
@@ -61,9 +150,10 @@ export async function runCore(input: RunInput): Promise<RunResult> {
   // Since the Rust binary is a thin wrapper, we use cargo run as fallback.
 
   const coreBin = findCoreBinary();
+  const method: Method = input.flags.dryRun ? "analyze" : "migrate";
 
   const request = {
-    method: input.flags.dryRun ? "analyze" : "migrate",
+    method,
     params: {
       input_path: input.from,
       output_path: input.to,
@@ -135,30 +225,11 @@ export async function runCore(input: RunInput): Promise<RunResult> {
         return;
       }
 
-      // Parse the last JSON line from stdout as the result
-      const lines = stdout.trim().split("\n").filter(Boolean);
-      for (let i = lines.length - 1; i >= 0; i--) {
-        try {
-          const result = JSON.parse(lines[i]);
-          if (result.summary || result.done !== undefined) {
-            resolve({
-              done: result.summary?.done ?? result.done ?? 0,
-              manualReview:
-                result.summary?.manual_review ?? result.manualReview ?? 0,
-              skipped: result.summary?.skipped ?? result.skipped ?? 0,
-              flowCount: result.flow_count ?? result.flowCount,
-              totalElements:
-                result.total_elements ?? result.totalElements,
-            });
-            return;
-          }
-        } catch {
-          continue;
-        }
+      try {
+        resolve(readAnswer(method, stdout));
+      } catch (err) {
+        reject(err);
       }
-
-      // If no JSON result found, return empty result
-      resolve({ done: 0, manualReview: 0, skipped: 0 });
     });
 
     proc.on("error", (err: Error) => {

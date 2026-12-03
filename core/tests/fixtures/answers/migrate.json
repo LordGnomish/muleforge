@@ -1,0 +1,12 @@
+{
+  "input": "examples/hello-world",
+  "answer": {
+    "flow_count": 5,
+    "summary": {
+      "done": 15,
+      "manual_review": 4,
+      "skipped": 0,
+      "total_elements": 19
+    }
+  }
+}
