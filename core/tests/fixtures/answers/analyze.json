@@ -1,0 +1,9 @@
+{
+  "input": "examples/hello-world",
+  "answer": {
+    "config_count": 1,
+    "flow_count": 5,
+    "property_count": 3,
+    "total_elements": 13
+  }
+}
