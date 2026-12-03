@@ -36,3 +36,5 @@ jobs:
         run: cd cli && npm ci
       - name: Build
         run: cd cli && npm run build
+      - name: Test
+        run: cd cli && npm test
