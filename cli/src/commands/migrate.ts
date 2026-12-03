@@ -11,6 +11,7 @@ import ora from "ora";
 
 import { loadConfig } from "../config.js";
 import { runCore } from "../core/runner.js";
+import { analysisLine } from "./analyze.js";
 
 // A type alias (not an interface) so it is assignable to runCore's
 // `Record<string, unknown>` flags parameter.
@@ -64,8 +65,15 @@ export async function migrateCommand(
       config,
       flags: opts,
     });
+    if (result.kind === "analyze") {
+      // --dry-run: the core analyzed the application and wrote nothing.
+      spinner.stop();
+      console.log(analysisLine(result));
+      return;
+    }
     spinner.succeed(
-      `Migration complete: ${result.done} done, ${result.manualReview} manual review, ${result.skipped} skipped`,
+      `Migration complete: ${result.flowCount} flow(s), ${result.totalElements} element(s): ` +
+        `${result.done} done, ${result.manualReview} manual review, ${result.skipped} skipped`,
     );
     console.log(
       chalk.gray(
